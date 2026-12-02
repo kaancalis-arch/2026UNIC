@@ -27,6 +27,7 @@ import MyFiles from './pages/MyFiles';
 import { Student, UniversityData, UniversitySearchFilters } from './types';
 import { useAuth } from './auth/AuthContext';
 import { canAccessPage, getDefaultPage } from './auth/permissions';
+import { studentService } from './services/studentService';
 
 const getStageFromHash = () => {
   if (typeof window === 'undefined') {
@@ -70,6 +71,7 @@ const App: React.FC = () => {
   const { pathname } = useLocation();
   const [currentPage, setCurrentPage] = useState(getStoredCurrentPage);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const [openStudentDetailedAnalysis, setOpenStudentDetailedAnalysis] = useState(false);
   const [selectedUniversity, setSelectedUniversity] = useState<UniversityData | null>(getStoredUniversity);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [studentStageFilter, setStudentStageFilter] = useState<string | null>(getStageFromHash());
@@ -88,6 +90,15 @@ const App: React.FC = () => {
   }, [currentPage, currentUser]);
 
   useEffect(() => {
+    if (!currentUser || currentUser.role === 'Öğrenci') return;
+    const prefetch = () => void studentService.getAll().catch(error => {
+      console.warn('Öğrenci verileri arka planda önceden yüklenemedi.', error);
+    });
+    const timeoutId = globalThis.setTimeout(prefetch, 300);
+    return () => globalThis.clearTimeout(timeoutId);
+  }, [currentUser]);
+
+  useEffect(() => {
     window.sessionStorage.setItem(CURRENT_PAGE_STORAGE_KEY, currentPage);
   }, [currentPage]);
 
@@ -99,13 +110,15 @@ const App: React.FC = () => {
     }
   }, [selectedUniversity]);
 
-  const handleStudentSelect = (student: Student) => {
+  const handleStudentSelect = (student: Student, options?: { openDetailedAnalysis?: boolean }) => {
     setSelectedStudent(student);
+    setOpenStudentDetailedAnalysis(!!options?.openDetailedAnalysis);
     setCurrentPage('student-detail');
   };
 
   const handleBackToStudents = () => {
     setSelectedStudent(null);
+    setOpenStudentDetailedAnalysis(false);
     setCurrentPage('students');
   };
 
@@ -156,7 +169,13 @@ const App: React.FC = () => {
         return <StudentList onSelectStudent={handleStudentSelect} initialStageFilter={studentStageFilter} isSidebarCollapsed={isSidebarCollapsed} />;
       case 'student-detail':
         return selectedStudent ? (
-          <StudentDetail student={selectedStudent} onBack={handleBackToStudents} isSidebarCollapsed={isSidebarCollapsed} />
+          <StudentDetail
+            student={selectedStudent}
+            onBack={handleBackToStudents}
+            isSidebarCollapsed={isSidebarCollapsed}
+            openDetailedAnalysisOnMount={openStudentDetailedAnalysis}
+            onDetailedAnalysisOpened={() => setOpenStudentDetailedAnalysis(false)}
+          />
         ) : (
             <StudentList onSelectStudent={handleStudentSelect} initialStageFilter={studentStageFilter} isSidebarCollapsed={isSidebarCollapsed} />
           );

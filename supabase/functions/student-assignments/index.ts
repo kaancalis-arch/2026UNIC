@@ -4,13 +4,15 @@ import { corsHeaders, handleCors } from '../_shared/cors.ts';
 import { errorResponse, jsonResponse, SafeError } from '../_shared/safeErrors.ts';
 import {
   assertAssignScope,
+  assertAssignmentOptionsRole,
   assertAssignmentRole,
   type AssignPayload,
   parseStudentAssignmentPayload,
   type OptionsPayload,
 } from './validation.ts';
 
-const ASSIGNABLE_ROLES = ['Danışman', 'Temsilci', 'Öğrenci Temsilci'];
+const ASSIGNABLE_ROLES = ['Şube Müdürü', 'Danışman'];
+const REPRESENTATIVE_ROLES = ['Temsilci', 'Öğrenci Temsilci'];
 
 Deno.serve(async (req) => {
   const corsResponse = handleCors(req);
@@ -32,14 +34,15 @@ Deno.serve(async (req) => {
       auth: { autoRefreshToken: false, persistSession: false },
     });
     const actor = await authorizeAuthenticatedActor(admin, req);
-    assertAssignmentRole(actor.role, actor.branch_id);
     const payload = await parsePayload(req);
 
     if (payload.action === 'options') {
+      assertAssignmentOptionsRole(actor.role, actor.branch_id);
       const options = await loadOptions(admin, actor, payload);
       return jsonResponse({ success: true, ...options }, 200, headers);
     }
 
+    assertAssignmentRole(actor.role, actor.branch_id);
     const result = await assignStudents(admin, actor, payload);
     return jsonResponse({ success: true, changed_count: result.changedCount }, 200, headers);
   } catch (error) {
@@ -64,7 +67,7 @@ async function loadOptions(admin: any, actor: { role: string; branch_id: string 
     .select('id, name')
     .eq('status', 'active')
     .order('name');
-  if (actor.role === 'Şube Müdürü') branchQuery = branchQuery.eq('id', actor.branch_id);
+  if (!['Super Admin', 'Admin'].includes(actor.role)) branchQuery = branchQuery.eq('id', actor.branch_id);
 
   const { data: branches, error: branchError } = await branchQuery;
   if (branchError) {
@@ -83,9 +86,9 @@ async function loadOptions(admin: any, actor: { role: string; branch_id: string 
   if (visibleBranchIds.length > 0) {
     const { data, error } = await admin
       .from('system_users')
-      .select('id, full_name, role, branch_id')
+      .select('id, full_name, role, branch_id, parent_user_id')
       .eq('status', 'active')
-      .in('role', ASSIGNABLE_ROLES)
+      .in('role', [...ASSIGNABLE_ROLES, ...REPRESENTATIVE_ROLES])
       .in('branch_id', visibleBranchIds)
       .order('full_name');
     if (error) {
@@ -165,22 +168,61 @@ async function assignStudents(
     if (!activeBranch) throw new SafeError('INVALID_BRANCH', 'Sorumlu kullanıcının şubesi aktif değil.', 400);
   }
 
-  const { data, error } = await admin.rpc('apply_student_assignments', {
-    p_actor_user_id: actor.id,
-    p_student_ids: payload.student_ids,
-    p_branch_supplied: payload.branchSupplied,
-    p_branch_id: payload.branch_id,
-    p_assigned_user_supplied: payload.assignedUserSupplied,
-    p_assigned_user_id: payload.assigned_user_id,
-  });
-  if (error) throw mapRpcError(error);
-
-  const changedCount = Array.isArray(data) ? data[0]?.changed_count : data?.changed_count;
-  if (!Number.isInteger(changedCount) || changedCount < 0 || changedCount > payload.student_ids.length) {
-    console.error('Öğrenci atama RPC yanıtı geçersiz:', data);
-    throw new SafeError('INTERNAL_ERROR', 'Öğrenci ataması tamamlanamadı.', 500);
+  if (payload.representativeUserSupplied && payload.representative_user_id) {
+    const { data: representative, error } = await admin
+      .from('system_users')
+      .select('id, role, status, branch_id')
+      .eq('id', payload.representative_user_id)
+      .maybeSingle();
+    if (error) {
+      console.error('Hedef temsilci doğrulanamadı:', error);
+      throw new SafeError('INTERNAL_ERROR', 'Öğrenci ataması doğrulanamadı.', 500);
+    }
+    const effectiveBranchId = payload.branchSupplied
+      ? payload.branch_id
+      : students[0]?.branch_id;
+    if (!representative || representative.status !== 'active' ||
+      !REPRESENTATIVE_ROLES.includes(representative.role) ||
+      !effectiveBranchId || representative.branch_id !== effectiveBranchId ||
+      students.some((student: any) => !payload.branchSupplied && student.branch_id !== effectiveBranchId)) {
+      throw new SafeError('INVALID_HIERARCHY', 'Öğrenci ve temsilci aynı aktif şubede olmalıdır.', 400);
+    }
   }
-  return { changedCount };
+
+  let assignmentChangedCount = 0;
+  if (payload.branchSupplied || payload.assignedUserSupplied) {
+    const { data, error } = await admin.rpc('apply_student_assignments', {
+      p_actor_user_id: actor.id,
+      p_student_ids: payload.student_ids,
+      p_branch_supplied: payload.branchSupplied,
+      p_branch_id: payload.branch_id,
+      p_assigned_user_supplied: payload.assignedUserSupplied,
+      p_assigned_user_id: payload.assigned_user_id,
+    });
+    if (error) throw mapRpcError(error);
+
+    assignmentChangedCount = Array.isArray(data) ? data[0]?.changed_count : data?.changed_count;
+    if (!Number.isInteger(assignmentChangedCount) || assignmentChangedCount < 0 || assignmentChangedCount > payload.student_ids.length) {
+      console.error('Öğrenci atama RPC yanıtı geçersiz:', data);
+      throw new SafeError('INTERNAL_ERROR', 'Öğrenci ataması tamamlanamadı.', 500);
+    }
+  }
+
+  let representativeChangedCount = 0;
+  if (payload.representativeUserSupplied) {
+    const { data, error } = await admin.rpc('apply_student_representative_assignments', {
+      p_actor_user_id: actor.id,
+      p_student_ids: payload.student_ids,
+      p_representative_user_id: payload.representative_user_id,
+    });
+    if (error) throw mapRpcError(error);
+    representativeChangedCount = Array.isArray(data) ? data[0]?.changed_count : data?.changed_count;
+    if (!Number.isInteger(representativeChangedCount) || representativeChangedCount < 0 || representativeChangedCount > payload.student_ids.length) {
+      console.error('Öğrenci temsilci atama RPC yanıtı geçersiz:', data);
+      throw new SafeError('INTERNAL_ERROR', 'Temsilci ataması tamamlanamadı.', 500);
+    }
+  }
+  return { changedCount: Math.max(assignmentChangedCount, representativeChangedCount) };
 }
 
 function mapRpcError(error: { code?: string; message?: string; details?: string }): SafeError {

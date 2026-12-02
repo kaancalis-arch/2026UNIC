@@ -1,8 +1,8 @@
-import { useId, useState, type ReactNode } from 'react';
-import { Archive, CircleX, Copy, Eye, FileCheck, Link2, Link2Off, Upload } from 'lucide-react';
+import { useId, useRef, useState, type ReactNode } from 'react';
+import { AlertTriangle, CircleX, Copy, Eye, FileCheck, Link2, Link2Off, Trash2, Upload } from 'lucide-react';
 import type { StudentDocument } from '../types';
 
-const MAX_FILE_SIZE = 3 * 1024 * 1024;
+const LARGE_FILE_SIZE = 10 * 1024 * 1024;
 const ACCEPTED_FILE_TYPES = 'application/pdf,image/png,image/jpeg,image/webp';
 
 interface DocumentUploadFieldProps {
@@ -10,15 +10,15 @@ interface DocumentUploadFieldProps {
   label: string;
   description?: string;
   required?: boolean;
-  multiple?: boolean;
   documents: StudentDocument[];
   canUpload?: boolean;
-  canArchive?: boolean;
+  canDelete?: boolean;
   canShare?: boolean;
+  headerLeadingAccessory?: ReactNode;
   headerAccessory?: ReactNode;
-  onUpload: (file: File) => Promise<void>;
+  onUpload: (file: File, note?: string) => Promise<void>;
   onView: (document: StudentDocument) => Promise<void>;
-  onArchive?: (document: StudentDocument) => Promise<void>;
+  onDelete?: (document: StudentDocument) => Promise<void>;
   onCreateShare?: (document: StudentDocument, hours: 24 | 72 | 168) => Promise<string>;
   onRevokeShare?: (document: StudentDocument) => Promise<void>;
 }
@@ -28,23 +28,26 @@ export default function DocumentUploadField({
   label,
   description,
   required = false,
-  multiple = false,
   documents,
   canUpload = true,
-  canArchive = true,
+  canDelete = false,
   canShare = true,
+  headerLeadingAccessory,
   headerAccessory,
   onUpload,
   onView,
-  onArchive,
+  onDelete,
   onCreateShare,
   onRevokeShare,
 }: DocumentUploadFieldProps) {
   const inputId = useId();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingUploadNoteRef = useRef('');
   const [error, setError] = useState('');
   const [isBusy, setIsBusy] = useState(false);
-  const [shareHours, setShareHours] = useState<24 | 72 | 168>(72);
   const [createdShareUrl, setCreatedShareUrl] = useState('');
+  const [showUploadNote, setShowUploadNote] = useState(false);
+  const [uploadNote, setUploadNote] = useState('');
   const matchingDocuments = documents.filter((item) => item.documentTypeId === documentTypeId && item.status !== 'archived');
 
   const run = async (action: () => Promise<void>) => {
@@ -62,26 +65,26 @@ export default function DocumentUploadField({
   const handleFileChange = async (files: FileList | null) => {
     if (!files?.length) return;
     const selectedFiles = Array.from(files);
-    if (!multiple && selectedFiles.length > 1) {
-      setError('Bu evrak türü için yalnız bir dosya yüklenebilir.');
-      return;
-    }
     if (selectedFiles.some(file => !ACCEPTED_FILE_TYPES.split(',').includes(file.type))) {
       setError('Yalnız PDF, PNG, JPG veya WEBP dosyası yükleyebilirsiniz.');
       return;
     }
-    if (selectedFiles.some(file => file.size > MAX_FILE_SIZE)) {
-      setError('Dosya boyutu en fazla 3 MB olabilir.');
-      return;
-    }
     await run(async () => {
-      for (const file of selectedFiles) await onUpload(file);
+      for (const file of selectedFiles) await onUpload(file, pendingUploadNoteRef.current || undefined);
     });
+    pendingUploadNoteRef.current = '';
+    setUploadNote('');
+  };
+
+  const continueToFileSelection = () => {
+    pendingUploadNoteRef.current = uploadNote.trim();
+    setShowUploadNote(false);
+    fileInputRef.current?.click();
   };
 
   const createShare = (document: StudentDocument) => run(async () => {
     if (!onCreateShare) return;
-    const url = await onCreateShare(document, shareHours);
+    const url = await onCreateShare(document, 72);
     setCreatedShareUrl(url);
     await navigator.clipboard.writeText(url);
   });
@@ -89,6 +92,7 @@ export default function DocumentUploadField({
   return (
     <div className={`rounded-xl border p-4 transition-colors ${matchingDocuments.length > 0 ? 'border-emerald-200 bg-emerald-50/70' : 'border-slate-200 bg-slate-50/70'}`}>
       <div className="flex flex-wrap items-start gap-2">
+        {headerLeadingAccessory}
         {matchingDocuments.length > 0 ? <FileCheck className="mt-0.5 h-4 w-4 text-emerald-600" /> : <CircleX className="mt-0.5 h-4 w-4 text-rose-500" />}
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-slate-700">{label}{required && <span className="ml-1 text-rose-500">*</span>}</p>
@@ -96,16 +100,17 @@ export default function DocumentUploadField({
         </div>
         {headerAccessory}
         {canUpload && (
-          <label htmlFor={inputId} className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700">
+          <button type="button" disabled={isBusy} onClick={() => setShowUploadNote(true)} className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60">
             <Upload className="h-4 w-4" />
-            {isBusy ? 'İşleniyor...' : matchingDocuments.length && !multiple ? 'Yeni Sürüm Yükle' : 'Evrak Yükle'}
-          </label>
+            {isBusy ? 'İşleniyor...' : 'Evrak Yükle'}
+          </button>
         )}
         <input
+          ref={fileInputRef}
           id={inputId}
           type="file"
           accept={ACCEPTED_FILE_TYPES}
-          multiple={multiple}
+          multiple
           className="hidden"
           disabled={isBusy}
           onChange={(event) => {
@@ -114,7 +119,26 @@ export default function DocumentUploadField({
           }}
         />
       </div>
-      <p className="mt-2 text-[11px] text-slate-400">PDF veya görsel, en fazla 3 MB. Dosya türü sunucuda doğrulanır.</p>
+      {showUploadNote && (
+        <div className="mt-3 rounded-xl border border-indigo-200 bg-white p-3">
+          <label htmlFor={`${inputId}-note`} className="text-xs font-bold text-slate-700">Not <span className="font-medium text-slate-400">(isteğe bağlı)</span></label>
+          <textarea
+            id={`${inputId}-note`}
+            rows={2}
+            maxLength={80}
+            autoFocus
+            value={uploadNote}
+            onChange={event => setUploadNote(event.target.value)}
+            placeholder="Dosya adının sonuna eklenecek notu yazın..."
+            className="mt-2 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+          />
+          <div className="mt-2 flex justify-end gap-2">
+            <button type="button" onClick={() => { setShowUploadNote(false); setUploadNote(''); }} className="rounded-lg px-3 py-1.5 text-xs font-bold text-slate-500 hover:bg-slate-100">Vazgeç</button>
+            <button type="button" onClick={continueToFileSelection} className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-indigo-700">Tamam</button>
+          </div>
+        </div>
+      )}
+      <p className="mt-2 text-[11px] text-slate-400">PDF veya görsel yükleyebilirsiniz. Dosya türü sunucuda doğrulanır.</p>
 
       {matchingDocuments.length > 0 && (
         <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
@@ -122,23 +146,21 @@ export default function DocumentUploadField({
             <div key={document.id} className="rounded-lg bg-white px-3 py-2 ring-1 ring-slate-200">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-slate-700">{document.originalName || document.fileName || document.type}</p>
+                  <p className="flex min-w-0 items-center gap-2 text-xs font-semibold text-slate-700">
+                    <span className="truncate">{document.originalName || document.fileName || document.type}</span>
+                    {!!document.sizeBytes && document.sizeBytes >= LARGE_FILE_SIZE && (
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" aria-label="10 MB veya üzeri dosya" />
+                    )}
+                  </p>
                   <p className="mt-0.5 text-[10px] text-slate-400">Sürüm {document.version || 1} · {document.sizeBytes ? `${(document.sizeBytes / 1024).toFixed(0)} KB` : 'Legacy kayıt'}</p>
                 </div>
                 <button type="button" disabled={isBusy} onClick={() => void run(() => onView(document))} className="rounded-md p-1.5 text-emerald-700 hover:bg-emerald-50" title="Görüntüle"><Eye className="h-4 w-4" /></button>
                  {canShare && document.activeShare && onRevokeShare ? (
                    <button type="button" disabled={isBusy} onClick={() => void run(() => onRevokeShare(document))} className="rounded-md p-1.5 text-amber-700 hover:bg-amber-50" title="Paylaşım linkini iptal et"><Link2Off className="h-4 w-4" /></button>
-                 ) : canShare && onCreateShare ? (
-                   <div className="flex items-center gap-1">
-                    <select value={shareHours} onChange={event => setShareHours(Number(event.target.value) as 24 | 72 | 168)} disabled={isBusy} className="rounded-md border border-slate-200 px-1.5 py-1 text-[10px] text-slate-600">
-                      <option value={24}>24 saat</option>
-                      <option value={72}>72 saat</option>
-                      <option value={168}>7 gün</option>
-                    </select>
-                    <button type="button" disabled={isBusy} onClick={() => void createShare(document)} className="rounded-md p-1.5 text-indigo-700 hover:bg-indigo-50" title="Paylaşım linki oluştur ve kopyala"><Link2 className="h-4 w-4" /></button>
-                   </div>
+                  ) : canShare && onCreateShare ? (
+                    <button type="button" disabled={isBusy} onClick={() => void createShare(document)} className="rounded-md p-1.5 text-indigo-700 hover:bg-indigo-50" title="72 saatlik güvenli paylaşım linki oluştur ve kopyala"><Link2 className="h-4 w-4" /></button>
                  ) : null}
-                 {canArchive && onArchive && <button type="button" disabled={isBusy} onClick={() => void run(() => onArchive(document))} className="rounded-md p-1.5 text-rose-600 hover:bg-rose-50" title="Arşivle"><Archive className="h-4 w-4" /></button>}
+                 {canDelete && onDelete && <button type="button" disabled={isBusy} onClick={() => void run(() => onDelete(document))} className="rounded-md p-1.5 text-rose-600 hover:bg-rose-50" title="Kalıcı olarak sil"><Trash2 className="h-4 w-4" /></button>}
               </div>
               {canShare && document.activeShare && <p className="mt-1 text-[10px] font-medium text-amber-700">Paylaşım {new Date(document.activeShare.expiresAt).toLocaleString('tr-TR')} tarihine kadar açık.</p>}
             </div>

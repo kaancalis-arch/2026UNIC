@@ -25,7 +25,7 @@ import {
     Briefcase, Globe, MapPin, Banknote, Users2, ArrowLeft, BookOpen, Edit,
     Calendar, FileText, Star, Briefcase as BriefcaseIcon, Clock, Loader2, ClipboardList,
     Link as LinkIcon, ExternalLink, Cpu, Key, Save, X, Database, RefreshCw, Download, Search, Upload,
-    Sun, MessageCircle, School, Bot, User
+    Sun, MessageCircle, School, Bot, User, Image as ImageIcon, Copy
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { formatTitleCase } from '../lib/utils';
@@ -46,9 +46,11 @@ import {
     canRoleAccessPage,
 } from '../auth/permissions';
 import { permissionService } from '../services/permissionService';
+import { systemImageService, SystemImageAsset, SystemImageCategory } from '../services/systemImageService';
 
 const DEFAULT_UNIC_LOGO_URL = getPublicStorageUrl('Unic_Main', 'UNIC The Uni Counsllor Logo.png');
 const EMPTY_PHONE_PREFIX = '05';
+const isImageUrl = (value?: string) => /^https?:\/\//i.test(value || '');
 
 const formatPhoneForInput = (value?: string) => {
     const digits = (value || '').replace(/\D/g, '');
@@ -209,11 +211,11 @@ const GROUPING_STATUS_STYLES: Record<GroupingReportStatus, string> = {
     failed: 'bg-rose-50 text-rose-700 border-rose-200',
 };
 
-type SettingsTab = 'users' | 'permissions' | 'definitions' | 'career' | 'data' | 'institutions' | 'ai-advisor';
+type SettingsTab = 'users' | 'permissions' | 'definitions' | 'career' | 'data' | 'institutions' | 'ai-advisor' | 'images';
 
 const SETTINGS_TAB_STORAGE_KEY = 'unic-settings-active-tab';
 const SETTINGS_VIEW_STORAGE_KEY = 'unic-settings-selected-view';
-const SETTINGS_TABS: SettingsTab[] = ['users', 'permissions', 'definitions', 'career', 'data', 'institutions', 'ai-advisor'];
+const SETTINGS_TABS: SettingsTab[] = ['users', 'permissions', 'definitions', 'career', 'data', 'institutions', 'ai-advisor', 'images'];
 
 const getStoredSettingsTab = (): SettingsTab => {
     if (typeof window === 'undefined') return 'users';
@@ -306,6 +308,12 @@ const Settings: React.FC<{
     const [isImportingUniversityPrograms, setIsImportingUniversityPrograms] = useState(false);
     const [importingSchoolNameType, setImportingSchoolNameType] = useState<SchoolNameType | null>(null);
     const [showLogoUpload, setShowLogoUpload] = useState(false);
+    const [systemImageCategory, setSystemImageCategory] = useState<SystemImageCategory>('logos');
+    const [systemImages, setSystemImages] = useState<SystemImageAsset[]>([]);
+    const [isLoadingSystemImages, setIsLoadingSystemImages] = useState(false);
+    const [isUploadingSystemImage, setIsUploadingSystemImage] = useState(false);
+    const [copiedSystemImagePath, setCopiedSystemImagePath] = useState('');
+    const [systemImageName, setSystemImageName] = useState('');
     
     // University Types State
     const [universityTypesList, setUniversityTypesList] = useState<typeof DEFAULT_UNIVERSITY_TYPES>([]);
@@ -358,7 +366,8 @@ const Settings: React.FC<{
         englishName: '',
         note: '',
         fileType: '',
-        allowMultiple: false,
+        allowMultiple: true,
+        listType: 'general',
         isActive: true,
         isRequired: false,
         sortOrder: 0
@@ -418,6 +427,60 @@ const Settings: React.FC<{
         parent_user_id: ''
     });
 
+    const loadSystemImages = async (category: SystemImageCategory) => {
+        setIsLoadingSystemImages(true);
+        try {
+            setSystemImages(await systemImageService.list(category));
+        } catch (error) {
+            console.error('Sistem görselleri yüklenemedi.', error);
+            alert(error instanceof Error ? error.message : 'Sistem görselleri yüklenemedi.');
+        } finally {
+            setIsLoadingSystemImages(false);
+        }
+    };
+
+    const handleSystemImageCategoryChange = (category: SystemImageCategory) => {
+        setSystemImageCategory(category);
+        setCopiedSystemImagePath('');
+        void loadSystemImages(category);
+    };
+
+    const handleSystemImageUpload = async (file: File | undefined) => {
+        if (!file || isUploadingSystemImage) return;
+        if (!systemImageName.trim()) {
+            alert('Lütfen yüklemeden önce görsele bir ad verin.');
+            return;
+        }
+        setIsUploadingSystemImage(true);
+        try {
+            const uploaded = await systemImageService.upload(systemImageCategory, file, systemImageName);
+            setSystemImages(previous => [uploaded, ...previous]);
+            setSystemImageName('');
+        } catch (error) {
+            console.error('Sistem görseli yüklenemedi.', error);
+            alert(error instanceof Error ? error.message : 'Görsel yüklenemedi.');
+        } finally {
+            setIsUploadingSystemImage(false);
+        }
+    };
+
+    const handleDeleteSystemImage = async (asset: SystemImageAsset) => {
+        if (!window.confirm('Bu görseli sistem kütüphanesinden silmek istediğinize emin misiniz?')) return;
+        try {
+            await systemImageService.remove(asset);
+            setSystemImages(previous => previous.filter(image => image.path !== asset.path));
+        } catch (error) {
+            console.error('Sistem görseli silinemedi.', error);
+            alert(error instanceof Error ? error.message : 'Görsel silinemedi.');
+        }
+    };
+
+    const handleCopySystemImageUrl = async (asset: SystemImageAsset) => {
+        await navigator.clipboard.writeText(asset.url);
+        setCopiedSystemImagePath(asset.path);
+        window.setTimeout(() => setCopiedSystemImagePath(current => current === asset.path ? '' : current), 1800);
+    };
+
     useEffect(() => {
         loadUsers();
         loadBranches();
@@ -425,6 +488,10 @@ const Settings: React.FC<{
         loadCrmStudents();
         loadSchoolNames();
     }, [hasUserOnlySettings]);
+
+    useEffect(() => {
+        if (activeTab === 'images' && !hasUserOnlySettings) void loadSystemImages(systemImageCategory);
+    }, [activeTab, hasUserOnlySettings]);
 
     useEffect(() => {
         window.sessionStorage.setItem(SETTINGS_TAB_STORAGE_KEY, activeTab);
@@ -1793,7 +1860,8 @@ const Settings: React.FC<{
 
     // --- DOCUMENT TYPE LOGIC ---
     const handleAddDocumentType = () => {
-        setDocumentTypeForm({ id: '', name: '', englishName: '', note: '', fileType: '', allowMultiple: false, isActive: true, isRequired: false, sortOrder: 0 });
+        const nextSortOrder = documentTypes.reduce((highest, item) => Math.max(highest, item.sortOrder), -1) + 1;
+        setDocumentTypeForm({ id: '', name: '', englishName: '', note: '', fileType: '', allowMultiple: true, listType: 'general', isActive: true, isRequired: false, sortOrder: nextSortOrder });
         setIsDocumentTypeModalOpen(true);
     };
 
@@ -2916,7 +2984,7 @@ const Settings: React.FC<{
                                 <th className="px-6 py-4 font-semibold">İngilizce Adı</th>
                                 <th className="px-6 py-4 font-semibold">Evrak Notu</th>
                                 <th className="px-6 py-4 font-semibold">Dosya Türü</th>
-                                <th className="px-6 py-4 font-semibold">Evrak Adedi</th>
+                                <th className="px-6 py-4 font-semibold">Liste</th>
                                 <th className="px-6 py-4 font-semibold text-right">İşlemler</th>
                             </tr>
                         </thead>
@@ -2948,8 +3016,8 @@ const Settings: React.FC<{
                                     </td>
                                     <td className="px-6 py-4 text-sm font-semibold text-slate-700">{documentType.fileType}</td>
                                     <td className="px-6 py-4">
-                                        <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${documentType.allowMultiple ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'}`}>
-                                            {documentType.allowMultiple ? 'Birden Çok Evrak' : 'Tek Evrak'}
+                                        <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${documentType.listType === 'general' ? 'bg-sky-50 text-sky-700' : 'bg-amber-50 text-amber-700'}`}>
+                                            {documentType.listType === 'general' ? 'Genel Liste' : 'Ek Liste'}
                                         </span>
                                     </td>
                                     <td className="px-6 py-4 text-right">
@@ -3283,7 +3351,9 @@ const Settings: React.FC<{
                                             : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
                                         }`}
                                     >
-                                        <span className="text-lg">{country.flag}</span>
+                                        {isImageUrl(country.flag)
+                                            ? <img src={country.flag} alt={`${country.name} bayrağı`} className="h-5 w-7 rounded-sm object-cover" />
+                                            : <span className="text-lg">{country.flag}</span>}
                                         <span className="font-medium text-sm">{country.name}</span>
                                     </button>
                                 ))}
@@ -3313,8 +3383,8 @@ const Settings: React.FC<{
                                             <input 
                                                 value={countryForm.flag} 
                                                 onChange={(e) => updateCountryField('flag', e.target.value)}
-                                                className="bg-white/20 border border-white/30 text-center rounded-lg w-12 h-12 text-2xl focus:outline-none focus:ring-2 focus:ring-white"
-                                                placeholder="🏳️"
+                                                className={`h-12 rounded-lg border border-white/30 bg-white/20 px-2 text-center focus:outline-none focus:ring-2 focus:ring-white ${isImageUrl(countryForm.flag) ? 'w-52 text-xs' : 'w-12 text-2xl'}`}
+                                                placeholder="🏳️ veya görsel URL'si"
                                             />
                                             <input 
                                                 value={countryForm.name} 
@@ -3325,7 +3395,9 @@ const Settings: React.FC<{
                                         </div>
                                     ) : (
                                         <div className="flex items-center gap-3 mb-1">
-                                            <span className="text-4xl">{dataToShow.flag}</span>
+                                             {isImageUrl(dataToShow.flag)
+                                                 ? <img src={dataToShow.flag} alt={`${dataToShow.name} bayrağı`} className="h-12 w-16 rounded-lg border border-white/30 object-cover shadow-sm" />
+                                                 : <span className="text-4xl">{dataToShow.flag}</span>}
                                             <h2 className="text-3xl font-bold tracking-tight">{dataToShow.name}</h2>
                                         </div>
                                     )}
@@ -4974,6 +5046,102 @@ const Settings: React.FC<{
     const availableBranches = isBranchManager && currentUser
         ? branches.filter(branch => branch.id === currentUser.branch_id)
         : branches;
+    const renderImageManager = () => (
+        <div className="space-y-6 animate-fade-in">
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <h3 className="flex items-center gap-2 text-xl font-bold text-slate-800">
+                            <ImageIcon className="h-5 w-5 text-indigo-600" /> Görseller
+                        </h3>
+                        <p className="mt-1 text-sm text-slate-500">Sistemde kullanılacak logo ve bayrakları yönetin. Görsel URL'leri ilgili logo ve bayrak alanlarında kullanılabilir.</p>
+                    </div>
+                    <div className="flex w-full flex-col gap-2 sm:w-auto sm:min-w-80 sm:flex-row">
+                        <input
+                            value={systemImageName}
+                            onChange={event => setSystemImageName(event.target.value)}
+                            placeholder="Görsel adı"
+                            maxLength={80}
+                            disabled={isUploadingSystemImage}
+                            className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:opacity-60"
+                        />
+                        <label className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700 ${isUploadingSystemImage || !systemImageName.trim() ? 'pointer-events-none opacity-60' : ''}`}>
+                            {isUploadingSystemImage ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                            {isUploadingSystemImage ? 'Yükleniyor...' : 'Görsel Yükle'}
+                            <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="hidden"
+                                disabled={isUploadingSystemImage || !systemImageName.trim()}
+                                onChange={(event) => {
+                                    void handleSystemImageUpload(event.target.files?.[0]);
+                                    event.target.value = '';
+                                }}
+                            />
+                        </label>
+                    </div>
+                </div>
+
+                <div className="mt-6 flex gap-2 border-b border-slate-200">
+                    {([
+                        { id: 'logos' as const, label: 'Logolar' },
+                        { id: 'flags' as const, label: 'Bayraklar' },
+                    ]).map(category => (
+                        <button
+                            key={category.id}
+                            type="button"
+                            onClick={() => handleSystemImageCategoryChange(category.id)}
+                            className={`border-b-2 px-4 py-3 text-sm font-bold transition ${systemImageCategory === category.id ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
+                        >
+                            {category.label}
+                        </button>
+                    ))}
+                </div>
+
+                {isLoadingSystemImages ? (
+                    <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500">
+                        <Loader2 className="h-5 w-5 animate-spin text-indigo-600" /> Görseller yükleniyor...
+                    </div>
+                ) : systemImages.length === 0 ? (
+                    <div className="mt-6 rounded-xl border border-dashed border-slate-200 py-16 text-center">
+                        <ImageIcon className="mx-auto h-10 w-10 text-slate-300" />
+                        <p className="mt-3 text-sm font-semibold text-slate-500">Bu alana henüz görsel yüklenmedi.</p>
+                    </div>
+                ) : (
+                    <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                        {systemImages.map(asset => (
+                            <div key={asset.path} className="group overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                                <div className="flex aspect-[4/3] items-center justify-center bg-white p-3">
+                                    <img src={asset.url} alt={asset.name} className="h-full w-full object-contain" />
+                                </div>
+                                <div className="border-t border-slate-200 p-3">
+                                    <p className="truncate text-xs font-bold capitalize text-slate-700" title={asset.displayName}>{asset.displayName}</p>
+                                    <div className="mt-3 flex gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => void handleCopySystemImageUrl(asset)}
+                                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-50 px-2 py-2 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                                        >
+                                            {copiedSystemImagePath === asset.path ? <CheckCircle className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                                            {copiedSystemImagePath === asset.path ? 'Kopyalandı' : 'URL Kopyala'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => void handleDeleteSystemImage(asset)}
+                                            title="Görseli sil"
+                                            className="rounded-lg bg-rose-50 p-2 text-rose-600 hover:bg-rose-100"
+                                        >
+                                            <Trash2 className="h-4 w-4" />
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
     const showSettingsBackButton = !hasUserOnlySettings && (activeTab !== 'users' || !!selectedDefinitionType);
 
     const returnToSettingsHome = () => {
@@ -5025,7 +5193,7 @@ const Settings: React.FC<{
             {/* Show Tabs only if not in sub-view */}
             {!selectedDefinitionType && (
                 <>
-                    <div className="flex gap-6 border-b border-slate-200">
+                    <div className="flex flex-wrap gap-x-6 gap-y-2 border-b border-slate-200">
                         {(hasUserOnlySettings ? [
                             { id: 'users', label: 'Kullanıcı Yönetimi', icon: Users },
                         ] : [
@@ -5033,6 +5201,7 @@ const Settings: React.FC<{
                             { id: 'permissions', label: 'Yetki Yönetimi', icon: Shield },
                             { id: 'institutions', label: 'Kurumlar', icon: Building },
                             { id: 'definitions', label: 'Sistem Tanımları', icon: Building },
+                            { id: 'images', label: 'Görseller', icon: ImageIcon },
                             { id: 'ai-advisor', label: 'AI Danışman', icon: Bot },
                             { id: 'data', label: 'DATA', icon: Database },
                         ]).map((tab) => (
@@ -5060,6 +5229,8 @@ const Settings: React.FC<{
             {!hasUserOnlySettings && activeTab === 'institutions' && renderInstitutions()}
 
             {!hasUserOnlySettings && activeTab === 'ai-advisor' && <AIAdvisorSettings />}
+
+            {!hasUserOnlySettings && activeTab === 'images' && !selectedDefinitionType && renderImageManager()}
 
             {!hasUserOnlySettings && activeTab === 'definitions' && (
                 <>
@@ -5266,7 +5437,7 @@ const Settings: React.FC<{
                                         className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none text-sm bg-slate-50"
                                     >
                                         <option value="">Tüm Ülkeler</option>
-                                        {countries.map(c => <option key={c.id} value={c.name}>{c.flag} {c.name}</option>)}
+                                        {countries.map(c => <option key={c.id} value={c.name}>{isImageUrl(c.flag) ? '' : `${c.flag} `}{c.name}</option>)}
                                     </select>
                                 </div>
                                 <div>
@@ -5823,7 +5994,18 @@ const Settings: React.FC<{
                                     )}
                                 </div>
                             </div>
-                            
+
+                            <div>
+                                <label className="mb-1 block text-sm font-medium text-slate-700">Logo Görsel URL'si</label>
+                                <input
+                                    type="url"
+                                    value={universityForm.logo}
+                                    onChange={event => updateUniversityField('logo', event.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500/20"
+                                    placeholder="Görseller alanından kopyalanan logo URL'sini yapıştırın"
+                                />
+                            </div>
+                             
                             <div>
                                 <label className="block text-sm font-medium text-slate-700 mb-2">Ülkeler</label>
                                 <div className="grid grid-cols-5 gap-2 max-h-48 overflow-y-auto p-2 border border-slate-200 rounded-lg bg-slate-50">
@@ -6186,62 +6368,32 @@ const Settings: React.FC<{
                                 />
                             </div>
                             <fieldset>
-                                <legend className="block text-sm font-bold text-slate-700 mb-3">Evrak Adedi</legend>
+                                <legend className="block text-sm font-bold text-slate-700 mb-3">Liste Türü</legend>
                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                    <label className={`cursor-pointer rounded-2xl border p-4 transition-all ${!documentTypeForm.allowMultiple ? 'border-rose-300 bg-rose-50 ring-2 ring-rose-500/10' : 'border-slate-200 hover:border-slate-300'}`}>
+                                    <label className={`cursor-pointer rounded-2xl border p-4 transition-all ${documentTypeForm.listType === 'general' ? 'border-sky-300 bg-sky-50 ring-2 ring-sky-500/10' : 'border-slate-200 hover:border-slate-300'}`}>
                                         <input
                                             type="radio"
-                                            name="documentQuantity"
-                                            checked={!documentTypeForm.allowMultiple}
-                                            onChange={() => setDocumentTypeForm({ ...documentTypeForm, allowMultiple: false })}
+                                            name="documentListType"
+                                            checked={documentTypeForm.listType === 'general'}
+                                            onChange={() => setDocumentTypeForm({ ...documentTypeForm, listType: 'general' })}
                                             className="sr-only"
                                         />
-                                        <span className="block text-sm font-extrabold text-slate-800">TEK EVRAK</span>
-                                        <span className="mt-1 block text-xs text-slate-500">Bu tür için yalnızca bir dosya yüklenir.</span>
+                                        <span className="block text-sm font-extrabold text-slate-800">GENEL LİSTE</span>
+                                        <span className="mt-1 block text-xs text-slate-500">Evrak genel belge listesinde yer alır.</span>
                                     </label>
-                                    <label className={`cursor-pointer rounded-2xl border p-4 transition-all ${documentTypeForm.allowMultiple ? 'border-rose-300 bg-rose-50 ring-2 ring-rose-500/10' : 'border-slate-200 hover:border-slate-300'}`}>
+                                    <label className={`cursor-pointer rounded-2xl border p-4 transition-all ${documentTypeForm.listType === 'additional' ? 'border-amber-300 bg-amber-50 ring-2 ring-amber-500/10' : 'border-slate-200 hover:border-slate-300'}`}>
                                         <input
                                             type="radio"
-                                            name="documentQuantity"
-                                            checked={documentTypeForm.allowMultiple}
-                                            onChange={() => setDocumentTypeForm({ ...documentTypeForm, allowMultiple: true })}
+                                            name="documentListType"
+                                            checked={documentTypeForm.listType === 'additional'}
+                                            onChange={() => setDocumentTypeForm({ ...documentTypeForm, listType: 'additional' })}
                                             className="sr-only"
                                         />
-                                        <span className="block text-sm font-extrabold text-slate-800">BİRDEN ÇOK EVRAK</span>
-                                        <span className="mt-1 block text-xs text-slate-500">Aynı türde birden fazla dosya yüklenebilir.</span>
+                                        <span className="block text-sm font-extrabold text-slate-800">EK LİSTE</span>
+                                        <span className="mt-1 block text-xs text-slate-500">Evrak ek belge listesinde yer alır.</span>
                                     </label>
                                 </div>
                             </fieldset>
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                                <label className="flex items-center gap-3 rounded-xl border border-slate-200 p-3">
-                                    <input
-                                        type="checkbox"
-                                        checked={documentTypeForm.isActive}
-                                        onChange={event => setDocumentTypeForm({ ...documentTypeForm, isActive: event.target.checked })}
-                                        className="h-4 w-4 rounded border-slate-300 text-rose-600"
-                                    />
-                                    <span className="text-sm font-bold text-slate-700">Aktif</span>
-                                </label>
-                                <label className="flex items-center gap-3 rounded-xl border border-slate-200 p-3">
-                                    <input
-                                        type="checkbox"
-                                        checked={documentTypeForm.isRequired}
-                                        onChange={event => setDocumentTypeForm({ ...documentTypeForm, isRequired: event.target.checked })}
-                                        className="h-4 w-4 rounded border-slate-300 text-rose-600"
-                                    />
-                                    <span className="text-sm font-bold text-slate-700">Zorunlu</span>
-                                </label>
-                                <label className="block rounded-xl border border-slate-200 p-3">
-                                    <span className="text-xs font-bold text-slate-500">Sıra</span>
-                                    <input
-                                        type="number"
-                                        min={0}
-                                        value={documentTypeForm.sortOrder}
-                                        onChange={event => setDocumentTypeForm({ ...documentTypeForm, sortOrder: Math.max(0, Number(event.target.value) || 0) })}
-                                        className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 text-sm"
-                                    />
-                                </label>
-                            </div>
                             <div className="flex justify-end gap-3 border-t border-slate-100 pt-5">
                                 <button type="button" onClick={() => setIsDocumentTypeModalOpen(false)} className="px-6 py-2.5 text-slate-600 font-bold hover:bg-slate-50 rounded-xl transition-colors">Vazgeç</button>
                                 <button type="submit" disabled={isSavingDocumentType} className="flex items-center gap-2 px-8 py-2.5 bg-rose-600 text-white rounded-xl font-bold hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60 shadow-lg shadow-rose-500/20 transition-all">

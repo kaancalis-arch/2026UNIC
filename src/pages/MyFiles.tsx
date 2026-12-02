@@ -64,12 +64,11 @@ export default function MyFiles({ userId }: { userId: string }) {
               label={definition.name}
               description={definition.note}
               required={definition.isRequired}
-              multiple={definition.allowMultiple}
               documents={documents}
-              canArchive={false}
+              canDelete={false}
               canShare={false}
-              onUpload={async file => {
-                await studentDocumentService.upload(student.id, definition.id, file);
+              onUpload={async (file, note) => {
+                await studentDocumentService.upload(student.id, definition.id, file, note);
                 await reloadDocuments(student.id);
               }}
               onView={async document => {

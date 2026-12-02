@@ -60,6 +60,7 @@ const mapDocument = (value: any): StudentDocument => ({
   mimeType: value.mime_type,
   sizeBytes: value.size_bytes,
   checksumSha256: value.checksum_sha256,
+  googleDriveFolderId: value.google_drive_folder_id || undefined,
   version: value.version,
   status: value.status,
   uploadedAt: value.created_at,
@@ -81,12 +82,13 @@ export const studentDocumentService = {
     return (response.documents || []).map(mapDocument);
   },
 
-  async upload(studentId: string, documentTypeId: string, file: File): Promise<StudentDocument> {
+  async upload(studentId: string, documentTypeId: string, file: File, note?: string): Promise<StudentDocument> {
     const form = new FormData();
     form.append('operation', 'upload');
     form.append('student_id', studentId);
     form.append('document_type_id', documentTypeId);
     form.append('file', file);
+    if (note?.trim()) form.append('upload_note', note.trim());
     const response = await invoke(form);
     if (!response.document) throw new Error('Yüklenen belge bilgisi alınamadı.');
     return mapDocument(response.document);

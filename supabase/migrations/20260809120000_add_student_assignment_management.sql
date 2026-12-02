@@ -168,7 +168,7 @@ BEGIN
 
     IF NOT FOUND
        OR assigned_user.status IS DISTINCT FROM 'active'
-       OR assigned_user.role NOT IN ('Danışman', 'Temsilci', 'Öğrenci Temsilci')
+       OR assigned_user.role NOT IN ('Şube Müdürü', 'Danışman', 'Temsilci', 'Öğrenci Temsilci')
        OR assigned_user.branch_id IS NULL THEN
       RAISE EXCEPTION 'ASSIGNMENT_INVALID_ASSIGNEE';
     END IF;
@@ -222,7 +222,7 @@ BEGIN
           FROM public.system_users AS responsible
           WHERE responsible.id = student.counselor_id
             AND responsible.status = 'active'
-            AND responsible.role IN ('Danışman', 'Temsilci', 'Öğrenci Temsilci')
+            AND responsible.role IN ('Şube Müdürü', 'Danışman', 'Temsilci', 'Öğrenci Temsilci')
             AND responsible.branch_id IS NOT DISTINCT FROM p_branch_id
         ) THEN NULL
         ELSE student.counselor_id

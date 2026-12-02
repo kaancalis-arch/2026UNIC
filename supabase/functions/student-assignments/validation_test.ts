@@ -38,6 +38,18 @@ Deno.test('assign distinguishes omitted fields from explicit null', () => {
   }
 });
 
+Deno.test('assign accepts a branch representative selection', () => {
+  const payload = parseStudentAssignmentPayload({
+    action: 'assign',
+    student_ids: [ID_1],
+    representative_user_id: ID_2,
+  });
+  if (payload.action !== 'assign' || !payload.representativeUserSupplied ||
+    payload.representative_user_id !== ID_2) {
+    throw new Error('Representative field presence was not preserved');
+  }
+});
+
 Deno.test('assignment scope permits admins and blocks branch changes for branch managers', () => {
   const payload = parseStudentAssignmentPayload({
     action: 'assign',
