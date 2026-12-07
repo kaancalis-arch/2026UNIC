@@ -13,18 +13,29 @@ export type AssignPayload = {
   branch_id: string | null;
   assignedUserSupplied: boolean;
   assigned_user_id: string | null;
+  representativeUserSupplied: boolean;
+  representative_user_id: string | null;
 };
 
 export type StudentAssignmentPayload = OptionsPayload | AssignPayload;
 
 const optionsFields = new Set(['action', 'branch_id']);
-const assignFields = new Set(['action', 'student_ids', 'branch_id', 'assigned_user_id']);
+const assignFields = new Set(['action', 'student_ids', 'branch_id', 'assigned_user_id', 'representative_user_id']);
 
 export function assertAssignmentRole(role: string, branchId: string | null): void {
   if (!['Super Admin', 'Admin', 'Şube Müdürü'].includes(role)) {
     throw new SafeError('FORBIDDEN', 'Bu işlem için yetkiniz bulunmuyor.', 403);
   }
   if (role === 'Şube Müdürü' && !branchId) {
+    throw new SafeError('FORBIDDEN', 'Aktif şube bilgisi bulunmuyor.', 403);
+  }
+}
+
+export function assertAssignmentOptionsRole(role: string, branchId: string | null): void {
+  if (!['Super Admin', 'Admin', 'Şube Müdürü', 'Danışman', 'Temsilci', 'Öğrenci Temsilci'].includes(role)) {
+    throw new SafeError('FORBIDDEN', 'Bu işlem için yetkiniz bulunmuyor.', 403);
+  }
+  if (!['Super Admin', 'Admin'].includes(role) && !branchId) {
     throw new SafeError('FORBIDDEN', 'Aktif şube bilgisi bulunmuyor.', 403);
   }
 }
@@ -76,11 +87,13 @@ function parseAssignPayload(input: Record<string, unknown>): AssignPayload {
 
   const branchSupplied = Object.prototype.hasOwnProperty.call(input, 'branch_id');
   const assignedUserSupplied = Object.prototype.hasOwnProperty.call(input, 'assigned_user_id');
-  if (!branchSupplied && !assignedUserSupplied) {
+  const representativeUserSupplied = Object.prototype.hasOwnProperty.call(input, 'representative_user_id');
+  if (!branchSupplied && !assignedUserSupplied && !representativeUserSupplied) {
     throw new SafeError('VALIDATION_ERROR', 'En az bir atama alanı gönderilmelidir.', 400);
   }
   validateNullableUuid(input.branch_id, branchSupplied, 'Şube id');
   validateNullableUuid(input.assigned_user_id, assignedUserSupplied, 'Sorumlu kullanıcı id');
+  validateNullableUuid(input.representative_user_id, representativeUserSupplied, 'Temsilci id');
 
   return {
     action: 'assign',
@@ -89,6 +102,8 @@ function parseAssignPayload(input: Record<string, unknown>): AssignPayload {
     branch_id: branchSupplied ? input.branch_id as string | null : null,
     assignedUserSupplied,
     assigned_user_id: assignedUserSupplied ? input.assigned_user_id as string | null : null,
+    representativeUserSupplied,
+    representative_user_id: representativeUserSupplied ? input.representative_user_id as string | null : null,
   };
 }
 

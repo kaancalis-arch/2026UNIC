@@ -1,7 +1,7 @@
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Student, ExamDetails, PipelineStage, AnalysisReport, StudentDocument, StudentProfileNote, AnalyseStatus, ApplicationStatus, UniversityApplication, UniversityOffer, MainDegreeData, CountryData } from '../types';
+import { Student, ExamDetails, PipelineStage, AnalysisReport, StudentDocument, StudentProfileNote, ApplicationStatus, UniversityApplication, UniversityOffer, MainDegreeData, CountryData, UserRole } from '../types';
 import { studentService } from '../services/studentService';
 import { studentProfileNoteService } from '../services/studentProfileNoteService';
 import { studentDocumentService } from '../services/studentDocumentService';
@@ -21,6 +21,9 @@ import { jsPDF } from 'jspdf';
 import { MOCK_TUITION_RANGES } from '../services/mockData';
 import LanguageExamFields from '../components/LanguageExamFields';
 import DocumentUploadField from '../components/DocumentUploadField';
+import StudentAssignmentEditor from '../components/StudentAssignmentEditor';
+import UniversityRoadmap from '../components/UniversityRoadmap';
+import { useAuth } from '../auth/AuthContext';
 import { 
   ArrowLeft, 
   BrainCircuit, 
@@ -70,13 +73,17 @@ import {
   Eye,
   EyeOff,
   Trash2,
-  CircleX
+  CircleX,
+  Copy,
+  FolderOpen
 } from 'lucide-react';
 
 interface StudentDetailProps {
   student: Student;
   onBack: () => void;
   isSidebarCollapsed?: boolean;
+  openDetailedAnalysisOnMount?: boolean;
+  onDetailedAnalysisOpened?: () => void;
 }
 
 interface RequiredDocumentDefinition {
@@ -85,8 +92,7 @@ interface RequiredDocumentDefinition {
   englishName?: string;
   description?: string;
   allowMultiple: boolean;
-  isRequired: boolean;
-  requirement: 'required' | 'optional' | 'not_requested';
+  listType: 'general' | 'additional';
 }
 
 interface SuggestedProgramOffer {
@@ -99,15 +105,151 @@ interface SuggestedProgramOffer {
   programLink?: string;
 }
 
+const APPLICATION_STATUS_OPTIONS: Array<{
+  value: ApplicationStatus;
+  Icon: typeof Clock;
+  activeClass: string;
+  badgeClass: string;
+}> = [
+  { value: 'Başvuru Aşamasında', Icon: FileText, activeClass: 'border-indigo-300 bg-indigo-50 text-indigo-700', badgeClass: 'border-indigo-200 bg-indigo-50 text-indigo-700' },
+  { value: 'Sonuç Bekleniyor', Icon: Clock, activeClass: 'border-amber-300 bg-amber-50 text-amber-700', badgeClass: 'border-amber-200 bg-amber-50 text-amber-700' },
+  { value: 'Şartlı Kabul', Icon: AlertTriangle, activeClass: 'border-green-300 bg-green-50 text-green-700', badgeClass: 'border-green-300 bg-green-100 text-green-700' },
+  { value: 'Kabul', Icon: CheckCircle, activeClass: 'border-emerald-800 bg-emerald-700 text-white', badgeClass: 'border-emerald-800 bg-emerald-700 text-white' },
+  { value: 'Red', Icon: CircleX, activeClass: 'border-rose-300 bg-rose-50 text-rose-700', badgeClass: 'border-rose-200 bg-rose-50 text-rose-700' },
+];
+
 const PARENT_RELATIONSHIP_OPTIONS = ['Anne', 'Baba', 'Vasi', 'Kardeş', 'Akraba', 'Diğer'];
 const DEPARTMENT_COACHING_RECOMMENDATION = 'Başvuru sürecinde en önemli karar eğitim alacağın bölüme karar vermektir. Eğitim Koçluğu Desteği alarak başvuru yapacağın bölümlere karar verebilirsin.';
 const DEPARTMENT_DECIDED_RECOMMENDATION = 'Bölüm tercihleri konusunda kararlı olman harika, Yol haritamızı bu doğrultuda belirleyeceğiz. Bölümler konusunda fikir değiştirmen halinde mutlaka bize haber vermelisin. Yol haritanı ona göre güncelleyebiliriz.';
-const UNIC_LOGO_URL = getPublicStorageUrl('Unic_Main', 'UNIC The Uni Counsllor Logo.png');
+const IELTS_UKVI_PREPARATION_NOTE = 'İngiltere Üniversite başvuruları için IELTS UKVI sınavına girmelisin';
+const TURKISH_MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const REPORT_FOOTER_LOGO_URL = getPublicStorageUrl(
+  'system-images',
+  'logos/academix-logo--11d0c5b2-de01-4e0c-8fca-6f6b11ba3563.png'
+);
 
 const FullscreenPortal: React.FC<{ active: boolean; children: React.ReactNode }> = ({ active, children }) =>
   active ? createPortal(children, document.body) : <>{children}</>;
 
-type StudentDetailTab = 'profile' | 'documents' | 'analysis' | 'contracts' | 'application' | 'enrollment' | 'visa' | 'accommodation';
+interface SearchableApplicationSelectProps {
+  value: string;
+  options: Array<{ value: string; label: string }>;
+  placeholder: string;
+  searchPlaceholder: string;
+  emptyMessage: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}
+
+const SearchableApplicationSelect: React.FC<SearchableApplicationSelectProps> = ({
+  value,
+  options,
+  placeholder,
+  searchPlaceholder,
+  emptyMessage,
+  disabled = false,
+  onChange,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const containerRef = useRef<HTMLDivElement>(null);
+  const selectedOption = options.find(option => option.value === value);
+  const normalizedSearchTerm = searchTerm.trim().toLocaleLowerCase('tr-TR');
+  const filteredOptions = options.filter(option =>
+    option.label.toLocaleLowerCase('tr-TR').includes(normalizedSearchTerm)
+  );
+
+  useEffect(() => {
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) {
+        setIsOpen(false);
+        setSearchTerm('');
+      }
+    };
+
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    return () => document.removeEventListener('mousedown', closeOnOutsideClick);
+  }, []);
+
+  useEffect(() => {
+    if (disabled) {
+      setIsOpen(false);
+      setSearchTerm('');
+    }
+  }, [disabled]);
+
+  const close = () => {
+    setIsOpen(false);
+    setSearchTerm('');
+  };
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          setIsOpen(previous => !previous);
+          setSearchTerm('');
+        }}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left text-sm font-medium text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+      >
+        <span className={selectedOption ? 'truncate' : 'truncate text-slate-400'}>
+          {selectedOption?.label || placeholder}
+        </span>
+        <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition ${isOpen ? 'rotate-180' : ''}`} />
+      </button>
+
+      {isOpen && !disabled && (
+        <div className="absolute z-40 mt-2 w-full min-w-[260px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+          <div className="border-b border-slate-100 p-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                autoFocus
+                value={searchTerm}
+                onChange={event => setSearchTerm(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') close();
+                }}
+                placeholder={searchPlaceholder}
+                className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm font-medium text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+              />
+            </div>
+          </div>
+          <div role="listbox" className="max-h-60 overflow-y-auto p-1.5">
+            {filteredOptions.map(option => {
+              const isSelected = option.value === value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    onChange(option.value);
+                    close();
+                  }}
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm transition ${isSelected ? 'bg-indigo-50 font-bold text-indigo-700' : 'text-slate-700 hover:bg-slate-50'}`}
+                >
+                  <span>{option.label}</span>
+                  {isSelected && <CheckCircle className="h-4 w-4 shrink-0" />}
+                </button>
+              );
+            })}
+            {filteredOptions.length === 0 && (
+              <p className="px-3 py-6 text-center text-sm text-slate-500">{emptyMessage}</p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+type StudentDetailTab = 'profile' | 'analysis' | 'contracts' | 'application' | 'enrollment' | 'visa' | 'accommodation';
 
 // Options will be loaded from services
 
@@ -203,7 +345,15 @@ const isExamExpired = (dateString?: string): boolean => {
     twoYearsAgo.setFullYear(twoYearsAgo.getFullYear() - 2);
     return date < twoYearsAgo;
 };
-const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, onBack, isSidebarCollapsed }) => {
+const isImageUrl = (value?: string): boolean => /^https?:\/\//i.test(value || '');
+const StudentDetail: React.FC<StudentDetailProps> = ({
+  student: initialStudent,
+  onBack,
+  isSidebarCollapsed,
+  openDetailedAnalysisOnMount = false,
+  onDetailedAnalysisOpened,
+}) => {
+  const { currentUser } = useAuth();
   // Local state to handle updates immediately
   const [student, setStudent] = useState<Student>(initialStudent);
   const studentAge = calculateAge(student.dob);
@@ -216,9 +366,11 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
   
   // PDF Loading State
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
+  const [isGeneratingApplicationReport, setIsGeneratingApplicationReport] = useState(false);
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false);
   const [isPrintPreviewReady, setIsPrintPreviewReady] = useState(false);
   const printPreviewPagesRef = useRef<HTMLDivElement>(null);
+  const applicationReportRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!isPrintPreviewOpen) return;
@@ -255,36 +407,65 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       if (cancelled) return;
 
       container.replaceChildren();
-      const createPage = () => {
+      const createPage = (fullPage = false) => {
         const page = document.createElement('div');
         page.dataset.analysisPreviewPage = 'true';
-        page.className = 'analysis-print-report relative box-border h-[297mm] w-[210mm] shrink-0 overflow-hidden bg-white px-[12mm] pb-[24mm] pt-[12mm] shadow-2xl';
+        page.className = fullPage
+          ? 'analysis-print-report relative box-border h-[297mm] w-[210mm] shrink-0 overflow-hidden bg-white shadow-2xl'
+          : 'analysis-print-report relative box-border h-[297mm] w-[210mm] shrink-0 overflow-hidden bg-white px-[12mm] pb-[24mm] pt-[12mm] shadow-2xl';
         container.appendChild(page);
         return page;
       };
 
-      let page = createPage();
-      Array.from(source.children).forEach(child => {
+      let page = createPage(true);
+      Array.from(source.children).forEach((child, index) => {
+        if (index === 1) page = createPage();
         const clone = child.cloneNode(true) as HTMLElement;
         clone.querySelectorAll<HTMLElement>('[data-pdf-hidden="true"]').forEach(element => element.remove());
         clone.style.marginTop = page.childElementCount > 0 ? '24px' : '0';
+
+        if (index === 0) {
+          clone.style.width = '210mm';
+          clone.style.height = '297mm';
+          clone.style.maxWidth = 'none';
+          clone.style.borderRadius = '0';
+          clone.style.boxShadow = 'none';
+          const coverImage = clone.querySelector<HTMLImageElement>('img');
+          if (coverImage) {
+            coverImage.style.width = '100%';
+            coverImage.style.height = '100%';
+            coverImage.style.objectFit = 'fill';
+          }
+        }
+
         page.appendChild(clone);
 
-        if (page.scrollHeight > page.clientHeight + 1 && page.childElementCount > 1) {
+        if (index > 0 && page.scrollHeight > page.clientHeight + 1 && page.childElementCount > 1) {
+          const previousElement = clone.previousElementSibling as HTMLElement | null;
+          const keepPreviousWithCurrent = previousElement?.dataset.analysisKeepWithNext === 'true';
+
           clone.remove();
+          if (keepPreviousWithCurrent && previousElement) previousElement.remove();
+
           page = createPage();
-          clone.style.marginTop = '0';
+          if (keepPreviousWithCurrent && previousElement) {
+            previousElement.style.marginTop = '0';
+            page.appendChild(previousElement);
+            clone.style.marginTop = '24px';
+          } else {
+            clone.style.marginTop = '0';
+          }
           page.appendChild(clone);
         }
       });
 
-      const footerImages = Array.from(container.querySelectorAll<HTMLElement>('[data-analysis-preview-page="true"]')).map(previewPage => {
+      const footerImages = Array.from(container.querySelectorAll<HTMLElement>('[data-analysis-preview-page="true"]')).slice(1).map(previewPage => {
         const footer = document.createElement('div');
         footer.className = 'absolute inset-x-[12mm] bottom-[7mm] flex h-[12mm] items-center justify-center border-t border-slate-100 pt-[3mm]';
 
         const logo = document.createElement('img');
-        logo.src = UNIC_LOGO_URL;
-        logo.alt = 'UNIC Logo';
+        logo.src = REPORT_FOOTER_LOGO_URL;
+        logo.alt = 'Academix Logo';
         logo.crossOrigin = 'anonymous';
         logo.className = 'h-[9mm] max-w-[48mm] object-contain';
         footer.appendChild(logo);
@@ -345,17 +526,21 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       parent2Email: student.parent2Info?.email || ''
   });
 
-  const [activeAnalyseStatus, setActiveAnalyseStatus] = useState<AnalyseStatus>(student.analyseStatus || 'Mid');
-  const [showAnalyseStatus, setShowAnalyseStatus] = useState(false);
-  
   // School Application State
   const [newApp, setNewApp] = useState<Partial<UniversityApplication>>({
+    country: '',
     universityName: '',
     programName: '',
     status: 'Başvuru Aşamasında',
     notes: ''
   });
   const [showAppForm, setShowAppForm] = useState(false);
+  const [isAddingApplication, setIsAddingApplication] = useState(false);
+  const [deletingApplicationId, setDeletingApplicationId] = useState<string | null>(null);
+  const [applicationError, setApplicationError] = useState('');
+  const [applicationNoteInputs, setApplicationNoteInputs] = useState<Record<string, string>>({});
+  const [savingApplicationNoteId, setSavingApplicationNoteId] = useState<string | null>(null);
+  const [applicationLogoPreview, setApplicationLogoPreview] = useState<{ url: string; universityName: string } | null>(null);
   
   // Dynamic Options
   const [allPrograms, setAllPrograms] = useState<string[]>([]);
@@ -389,10 +574,13 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
   const [profileBoxes, setProfileBoxes] = useState<ProfileBoxConfig[]>(DEFAULT_PROFILE_BOXES);
   const [isGeneratingDocumentsPdf, setIsGeneratingDocumentsPdf] = useState(false);
   const [savingDocumentRequirementId, setSavingDocumentRequirementId] = useState<string | null>(null);
+  const [showAdditionalDocumentPicker, setShowAdditionalDocumentPicker] = useState(false);
+  const [showWhatsAppDocumentList, setShowWhatsAppDocumentList] = useState(false);
   const [documentRequirementNotes, setDocumentRequirementNotes] = useState<Record<string, string>>(
     student.analysis?.documentRequirementNotes || {}
   );
   const [savingDocumentNoteId, setSavingDocumentNoteId] = useState<string | null>(null);
+  const [expandedDocumentNotes, setExpandedDocumentNotes] = useState<Record<string, boolean>>({});
 
   // Visa Checklist State
   const [visaItems, setVisaItems] = useState<VisaChecklistItem[]>([]);
@@ -410,16 +598,53 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
   const showsAcademicPreference = normalizedTargetDegree === 'Master' || normalizedTargetDegree === 'Undergraduate';
   const showsHighSchoolProgramPreference = normalizedTargetDegree === 'High School';
   const selectedProgramTypes = student.targetPrograms || [];
+  const applicationCountries = Array.from(new Set(allUniversities.flatMap((university: any) => university.countries || [])))
+    .sort((left, right) => String(left).localeCompare(String(right), 'tr-TR'));
+  const applicationUniversities = allUniversities
+    .filter((university: any) => !newApp.country || (university.countries || []).includes(newApp.country))
+    .sort((left: any, right: any) => left.name.localeCompare(right.name, 'tr-TR'));
+  const selectedApplicationUniversity = allUniversities.find((university: any) => university.name === newApp.universityName);
+  const applicationPrograms = [...(selectedApplicationUniversity?.programs || [])]
+    .sort((left: any, right: any) => left.name.localeCompare(right.name, 'tr-TR'));
+  const enrollmentApplication = student.applications?.find(application => application.isEnrollmentTarget)
+    || student.applications?.find(application => application.status === 'Kabul' || application.status === 'Şartlı Kabul');
+  const enrollmentUniversity = enrollmentApplication
+    ? allUniversities.find((university: any) => university.name === enrollmentApplication.universityName)
+    : undefined;
+  const enrollmentCountry = enrollmentApplication?.country
+    ? allCountriesData.find(country => country.name === enrollmentApplication.country)
+    : undefined;
+  const enrollmentCountryCode = enrollmentApplication?.country ? getCountryCode(enrollmentApplication.country) : '';
+  const enrollmentStatusOption = APPLICATION_STATUS_OPTIONS.find(option => option.value === enrollmentApplication?.status)
+    || APPLICATION_STATUS_OPTIONS[0];
+  const canViewDocuments = currentStage === PipelineStage.PROCESS
+    || currentStage === PipelineStage.ENROLLMENT
+    || currentStage === PipelineStage.STUDENT;
   const showsLanguageEducationPreference = selectedProgramTypes.some(program => {
     const normalizedProgram = program.toLocaleLowerCase('tr-TR');
     return normalizedProgram.includes('dil') || normalizedProgram.includes('language') || normalizedProgram.includes('yaz') || normalizedProgram.includes('summer');
   });
 
   useEffect(() => {
+    if (activeTab === 'application' && !canViewDocuments) {
+      setActiveTab('profile');
+    }
+  }, [activeTab, canViewDocuments]);
+
+  useEffect(() => {
     setStudent(initialStudent);
     setCurrentStage(initialStudent.pipelineStage);
     setStudentDocuments(initialStudent.documents || initialStudent.analysis?.documents || []);
     setDocumentRequirementNotes(initialStudent.analysis?.documentRequirementNotes || {});
+    setExpandedDocumentNotes({});
+    setShowAdditionalDocumentPicker(false);
+    setShowWhatsAppDocumentList(false);
+    setApplicationNoteInputs({});
+    setSavingApplicationNoteId(null);
+    setApplicationLogoPreview(null);
+    setApplicationError('');
+    setIsAddingApplication(false);
+    setDeletingApplicationId(null);
     setReminderDateInput(initialStudent.reminderDate || '');
     setProfileNotes([]);
     setIsLoadingProfileNotes(true);
@@ -752,33 +977,62 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       }
   };
 
-  const handleSetAnalyseStatus = async (status: AnalyseStatus) => {
-    setActiveAnalyseStatus(status);
+  const handleAddApplication = async () => {
+    if (isAddingApplication) return;
+    if (!newApp.country || !newApp.universityName || !newApp.programName) {
+      setApplicationError('Ülke, üniversite ve bölüm seçimi zorunludur.');
+      return;
+    }
+    const application: UniversityApplication = {
+        id: crypto.randomUUID(),
+        country: newApp.country,
+        universityName: newApp.universityName!,
+        programName: newApp.programName!,
+        status: newApp.status || 'Başvuru Aşamasında',
+        noteItems: [],
+    };
+    const previousApps = student.applications || [];
+    const updatedApps = [...previousApps, application];
+    setApplicationError('');
+    setIsAddingApplication(true);
+    setStudent(previous => ({ ...previous, applications: updatedApps }));
     try {
-        await studentService.update(student.id, { analyseStatus: status });
-        setStudent(prev => ({ ...prev, analyseStatus: status }));
-    } catch (e) {
-        console.error("Failed to update analyse status", e);
+        await studentService.update(student.id, { applications: updatedApps });
+        setNewApp({ country: '', universityName: '', programName: '', status: 'Başvuru Aşamasında', notes: '' });
+        setShowAppForm(false);
+    } catch (error) {
+        console.error("Failed to add application", error);
+        setStudent(previous => ({ ...previous, applications: previousApps }));
+        const message = error instanceof Error ? error.message : 'Bilinmeyen hata';
+        setApplicationError(`Başvuru kaydedilemedi: ${message}`);
+    } finally {
+        setIsAddingApplication(false);
     }
   };
 
-  const handleAddApplication = async () => {
-    if (!newApp.universityName || !newApp.programName) return;
-    const application: UniversityApplication = {
-        id: Math.random().toString(36).substr(2, 9),
-        universityName: newApp.universityName!,
-        programName: newApp.programName!,
-        status: newApp.status as ApplicationStatus,
-        notes: newApp.notes
-    };
-    const updatedApps = [...(student.applications || []), application];
+  const handleDeleteApplication = async (application: UniversityApplication) => {
+    if (deletingApplicationId || !window.confirm(`${application.universityName} başvurusu silinsin mi?`)) return;
+
+    const previousApps = student.applications || [];
+    const updatedApps = previousApps.filter(item => item.id !== application.id);
+    setApplicationError('');
+    setDeletingApplicationId(application.id);
+    setStudent(previous => ({ ...previous, applications: updatedApps }));
+
     try {
-        await studentService.update(student.id, { applications: updatedApps });
-        setStudent(prev => ({ ...prev, applications: updatedApps }));
-        setNewApp({ universityName: '', programName: '', status: 'Başvuru Aşamasında', notes: '' });
-        setShowAppForm(false);
-    } catch (e) {
-        console.error("Failed to add application", e);
+      await studentService.update(student.id, { applications: updatedApps });
+      setApplicationNoteInputs(previous => {
+        const next = { ...previous };
+        delete next[application.id];
+        return next;
+      });
+    } catch (error) {
+      console.error('Failed to delete application', error);
+      setStudent(previous => ({ ...previous, applications: previousApps }));
+      const message = error instanceof Error ? error.message : 'Bilinmeyen hata';
+      setApplicationError(`Başvuru silinemedi: ${message}`);
+    } finally {
+      setDeletingApplicationId(null);
     }
   };
 
@@ -1054,13 +1308,18 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
   };
 
   const handleEnrollment = async (appId: string) => {
+    const updatedApps = (student.applications || []).map(application => ({
+      ...application,
+      isEnrollmentTarget: application.id === appId,
+    }));
     try {
-        await studentService.update(student.id, { pipelineStage: PipelineStage.ENROLLMENT });
-        setStudent(prev => ({ ...prev, pipelineStage: PipelineStage.ENROLLMENT }));
+        await studentService.update(student.id, { applications: updatedApps, pipelineStage: PipelineStage.ENROLLMENT });
+        setStudent(prev => ({ ...prev, applications: updatedApps, pipelineStage: PipelineStage.ENROLLMENT }));
         setCurrentStage(PipelineStage.ENROLLMENT);
         setActiveTab('enrollment');
-    } catch (e) {
-        console.error("Failed to start enrollment", e);
+    } catch (error) {
+        console.error("Failed to start enrollment", error);
+        alert('İşlem süreci başlatılamadı. Lütfen tekrar deneyin.');
     }
   };
 
@@ -1111,6 +1370,104 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
         alert("PDF oluşturulurken bir hata oluştu.");
     } finally {
         setIsGeneratingPDF(false);
+    }
+  };
+
+  const addApplicationNote = async (appId: string) => {
+    const text = (applicationNoteInputs[appId] || '').trim();
+    if (!text || savingApplicationNoteId) return;
+    const updatedApps = (student.applications || []).map(application => application.id === appId
+      ? {
+          ...application,
+          noteItems: [
+            ...(application.noteItems || []),
+            { id: crypto.randomUUID(), text, createdAt: new Date().toISOString() },
+          ],
+        }
+      : application);
+    setSavingApplicationNoteId(appId);
+    try {
+      await studentService.update(student.id, { applications: updatedApps });
+      setStudent(previous => ({ ...previous, applications: updatedApps }));
+      setApplicationNoteInputs(previous => ({ ...previous, [appId]: '' }));
+    } catch (error) {
+      console.error('Başvuru notu eklenemedi.', error);
+      alert('Başvuru notu eklenemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setSavingApplicationNoteId(null);
+    }
+  };
+
+  const deleteApplicationNote = async (appId: string, noteId: string) => {
+    if (savingApplicationNoteId) return;
+    const updatedApps = (student.applications || []).map(application => application.id === appId
+      ? { ...application, noteItems: (application.noteItems || []).filter(note => note.id !== noteId) }
+      : application);
+    setSavingApplicationNoteId(appId);
+    try {
+      await studentService.update(student.id, { applications: updatedApps });
+      setStudent(previous => ({ ...previous, applications: updatedApps }));
+    } catch (error) {
+      console.error('Başvuru notu silinemedi.', error);
+      alert('Başvuru notu silinemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setSavingApplicationNoteId(null);
+    }
+  };
+
+  const deleteLegacyApplicationNote = async (appId: string) => {
+    if (savingApplicationNoteId) return;
+    const updatedApps = (student.applications || []).map(application => application.id === appId
+      ? { ...application, notes: undefined }
+      : application);
+    setSavingApplicationNoteId(appId);
+    try {
+      await studentService.update(student.id, { applications: updatedApps });
+      setStudent(previous => ({ ...previous, applications: updatedApps }));
+    } catch (error) {
+      console.error('Başvuru notu silinemedi.', error);
+      alert('Başvuru notu silinemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setSavingApplicationNoteId(null);
+    }
+  };
+
+  const handleDownloadApplicationReport = async () => {
+    const report = applicationReportRef.current;
+    if (!report) return;
+
+    setIsGeneratingApplicationReport(true);
+    try {
+      await document.fonts.ready;
+      await Promise.all(Array.from(report.querySelectorAll('img')).map(image => image.decode().catch(() => undefined)));
+      const canvas = await html2canvas(report, {
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        backgroundColor: '#ffffff',
+      });
+      const imageData = canvas.toDataURL('image/png');
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const scaledHeight = canvas.height * (pageWidth / canvas.width);
+      let remainingHeight = scaledHeight;
+      let position = 0;
+
+      pdf.addImage(imageData, 'PNG', 0, position, pageWidth, scaledHeight);
+      remainingHeight -= pageHeight;
+      while (remainingHeight > 0) {
+        position = remainingHeight - scaledHeight;
+        pdf.addPage();
+        pdf.addImage(imageData, 'PNG', 0, position, pageWidth, scaledHeight);
+        remainingHeight -= pageHeight;
+      }
+      pdf.save(`${student.firstName}_${student.lastName}_Basvuru_Raporu.pdf`);
+    } catch (error) {
+      console.error('Başvuru raporu oluşturulamadı.', error);
+      alert('Başvuru raporu oluşturulurken bir hata oluştu.');
+    } finally {
+      setIsGeneratingApplicationReport(false);
     }
   };
 
@@ -1190,8 +1547,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
     setStudentDocuments(await studentDocumentService.list(student.id));
   };
 
-  const uploadDocument = async (documentTypeId: string, file: File) => {
-    await studentDocumentService.upload(student.id, documentTypeId, file);
+  const uploadDocument = async (documentTypeId: string, file: File, note?: string) => {
+    await studentDocumentService.upload(student.id, documentTypeId, file, note);
     await refreshDocuments();
   };
 
@@ -1200,9 +1557,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
-  const archiveDocument = async (document: StudentDocument) => {
-    if (!window.confirm(`${document.originalName || document.type} arşivlensin mi?`)) return;
-    await studentDocumentService.archive(document.id);
+  const deleteDocument = async (document: StudentDocument) => {
+    if (!window.confirm(`${document.originalName || document.type} kalıcı olarak silinsin mi? Dosya sistemden ve Google Drive'dan kaldırılacaktır.`)) return;
+    await studentDocumentService.permanentlyDelete(document.id);
     await refreshDocuments();
   };
 
@@ -1241,13 +1598,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       }
   };
 
-  const getDocumentRequirement = (definition: DocumentTypeDefinition): RequiredDocumentDefinition['requirement'] =>
-    student.analysis?.documentRequirements?.[definition.id]
-      || (definition.isRequired ? 'required' : 'optional');
-
-  const updateDocumentRequirement = async (
+  const updateDocumentVisibility = async (
     documentTypeId: string,
-    requirement: RequiredDocumentDefinition['requirement']
+    visible: boolean
   ) => {
     if (savingDocumentRequirementId) return;
 
@@ -1263,7 +1616,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       ...currentAnalysis,
       documentRequirements: {
         ...(currentAnalysis.documentRequirements || {}),
-        [documentTypeId]: requirement,
+        [documentTypeId]: visible ? 'optional' : 'not_requested',
       },
     };
 
@@ -1317,30 +1670,33 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
   };
 
   const documentStatus = useMemo(() => {
-    const allDefinitions: RequiredDocumentDefinition[] = documentTypes.map(definition => {
-      const requirement = getDocumentRequirement(definition);
-      return {
-        id: definition.id,
-        label: definition.name,
-        englishName: definition.englishName,
-        description: definition.note,
-        allowMultiple: definition.allowMultiple,
-        isRequired: requirement === 'required',
-        requirement,
-      };
-    });
     const uploadedIds = new Set(
       studentDocuments
         .filter(document => document.status !== 'archived')
         .map(document => document.documentTypeId)
     );
-    const required = allDefinitions.filter(definition => definition.isRequired);
-    const total = required.length;
-    const completed = required.filter(r => uploadedIds.has(r.id)).length;
-    const missing = required.filter(r => !uploadedIds.has(r.id));
+    const allDefinitions: RequiredDocumentDefinition[] = documentTypes.map(definition => ({
+        id: definition.id,
+        label: definition.name,
+        englishName: definition.englishName,
+        description: definition.note,
+        allowMultiple: definition.allowMultiple,
+        listType: definition.listType,
+      }));
+    const savedRequirements = student.analysis?.documentRequirements || {};
+    const definitions = allDefinitions.filter(definition => {
+      const savedState = savedRequirements[definition.id];
+      if (savedState === 'not_requested') return false;
+      if (definition.listType === 'general') return true;
+      return savedState === 'required' || savedState === 'optional' || uploadedIds.has(definition.id);
+    });
+    const available = allDefinitions.filter(definition => !definitions.some(item => item.id === definition.id));
+    const total = definitions.length;
+    const completed = definitions.filter(r => uploadedIds.has(r.id)).length;
+    const missing = definitions.filter(r => !uploadedIds.has(r.id));
     const percentage = total > 0 ? Math.round((completed / total) * 100) : 100;
 
-    return { definitions: allDefinitions, required, completed, total, percentage, missing };
+    return { definitions, available, completed, total, percentage, missing };
   }, [documentTypes, studentDocuments, student.analysis?.documentRequirements]);
 
   const whatsAppDocumentMessage = [
@@ -1348,12 +1704,12 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
     `Tamamlanan: ${documentStatus.completed}`,
     `Eksik: ${documentStatus.missing.length}`,
     '',
-    ...documentStatus.required.map(document => {
+    ...documentStatus.definitions.map(document => {
       const isUploaded = studentDocuments.some(uploaded => uploaded.documentTypeId === document.id && uploaded.status !== 'archived');
-      return `${isUploaded ? '✓' : '✗'} ${document.label}`;
+      return `${isUploaded ? '✅' : '❌'} ${document.label}`;
     })
   ].join('\n');
-  const missingDocumentsWhatsAppUrl = `https://wa.me/?text=${encodeURIComponent(whatsAppDocumentMessage)}`;
+  const googleDriveFolderId = studentDocuments.find(document => document.googleDriveFolderId)?.googleDriveFolderId;
 
   const handleViewAllDocumentsAsPdf = async () => {
     if (isGeneratingDocumentsPdf) return;
@@ -1532,6 +1888,12 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       setIsEditModalOpen(true);
   };
 
+  useEffect(() => {
+      if (!openDetailedAnalysisOnMount) return;
+      openEditModal();
+      onDetailedAnalysisOpened?.();
+  }, [openDetailedAnalysisOnMount]);
+
   const updateEditField = (section: keyof AnalysisReport, field: string, value: any) => {
     setEditForm(prev => ({
         ...prev,
@@ -1585,10 +1947,24 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
         isPreparingForExam,
         targetExam: undefined,
         examDate: undefined,
+        recommendedLatestExamMonth: undefined,
         hasRegisteredForExam: undefined,
         examRegistrationDate: undefined,
         preparationNotes: undefined,
         wantsTutoring: undefined,
+      }
+    }));
+  };
+
+  const updateTargetExam = (targetExam: string) => {
+    setEditForm(prev => ({
+      ...prev,
+      language: {
+        ...prev.language,
+        targetExam,
+        preparationNotes: targetExam === 'IELTS UKVI'
+          ? IELTS_UKVI_PREPARATION_NOTE
+          : prev.language.preparationNotes,
       }
     }));
   };
@@ -1717,8 +2093,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                         >
                             Hayır, Girmedim
                         </button>
-                    </div>
-                </div>
+                                 </div>
+                                 </div>
 
                 {editForm.language.hasTakenExam && (
                     <LanguageExamFields
@@ -1852,18 +2228,30 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                      <div className="grid grid-cols-2 gap-4">
                          <div>
                             <label className="block text-sm text-slate-600 mb-1">Hedeflenen Sınav</label>
-                            <select 
-                                value={editForm.language.targetExam || ''}
-                                onChange={(e) => updateEditField('language', 'targetExam', e.target.value)}
-                                className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm"
-                            >
-                                <option value="">Seçiniz</option>
-                                <option value="IELTS">IELTS</option>
-                                <option value="TOEFL">TOEFL</option>
-                                <option value="Diğer">Diğer</option>
-                            </select>
-                         </div>
-                         <div className="col-span-2">
+                             <select 
+                                 value={editForm.language.targetExam || ''}
+                                 onChange={(e) => updateTargetExam(e.target.value)}
+                                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm"
+                             >
+                                 <option value="">Seçiniz</option>
+                                 <option value="IELTS">IELTS</option>
+                                 <option value="IELTS UKVI">IELTS UKVI</option>
+                                 <option value="TOEFL">TOEFL</option>
+                                 <option value="Diğer">Diğer</option>
+                             </select>
+                          </div>
+                          <div>
+                             <label className="block text-sm text-slate-600 mb-1">Tavsiye Edilen En Geç Sınav Tarihi</label>
+                             <select
+                                 value={editForm.language.recommendedLatestExamMonth || ''}
+                                 onChange={(e) => updateEditField('language', 'recommendedLatestExamMonth', e.target.value)}
+                                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm"
+                             >
+                                 <option value="">Ay seçiniz</option>
+                                 {TURKISH_MONTHS.map(month => <option key={month} value={month}>{month}</option>)}
+                             </select>
+                          </div>
+                          <div className="col-span-2">
                             <label className="block text-sm text-slate-600 mb-1">Hazırlık Notları</label>
                             <textarea 
                                 value={editForm.language.preparationNotes || ''}
@@ -3120,17 +3508,6 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
     </div>
   );
 
-  const handleRegisterRecord = async () => {
-      try {
-          await studentService.update(student.id, { pipelineStage: PipelineStage.PROCESS });
-          setStudent(prev => ({ ...prev, pipelineStage: PipelineStage.PROCESS }));
-          setCurrentStage(PipelineStage.PROCESS);
-          setActiveTab('contracts');
-      } catch (e) {
-          console.error("Failed to register record", e);
-      }
-  };
-
   const DisplayField = ({ label, value, fullWidth = false }: { label: string, value?: string | number, fullWidth?: boolean }) => (
     <div className={`${fullWidth ? 'col-span-2' : ''}`}>
         <label className="block text-xs font-medium text-slate-500 uppercase mb-1">{label}</label>
@@ -3211,7 +3588,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       return (
         <AnalysisReportSection
           sectionKey="country-education"
-          title="Ülke Bazlı Eğitim Bilgileri"
+          title="ÜLKE BAZLI EĞİTİM BİLGİLERİ"
           className=""
         >
           {null}
@@ -3221,24 +3598,25 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
 
     return (
       <>
+        <div data-analysis-keep-with-next="true">
         <AnalysisReportSection
           sectionKey="country-education"
-          title="Ülke Bazlı Eğitim Bilgileri"
+          title="ÜLKE BAZLI EĞİTİM BİLGİLERİ"
           className="analysis-print-card rounded-2xl border border-slate-200 bg-white p-6 shadow-sm print:border-slate-300 print:shadow-none"
         >
           <div className="flex flex-col gap-2 pr-24 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h3 className="flex items-center gap-2 font-bold text-slate-800">
-                <Globe className="h-5 w-5 text-indigo-600" />
-                Ülke Bazlı Eğitim Bilgileri
+              <h3 className="flex items-center gap-2 text-sm font-black uppercase tracking-widest text-sky-800">
+                <Globe className="h-5 w-5 text-sky-600" />
+                ÜLKE BAZLI EĞİTİM BİLGİLERİ
               </h3>
-              <p className="mt-1 text-xs text-slate-400">System Settings ülke tanımlarından, seçilen eğitim tercihine göre alınır.</p>
             </div>
             <span className="inline-flex w-fit rounded-full bg-indigo-50 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-indigo-600 ring-1 ring-indigo-100">
               {reportItems.length} Ülke
             </span>
           </div>
         </AnalysisReportSection>
+        </div>
 
         {reportItems.map(({ countryName, country, educationLevel, selectedPrograms }) => {
             const displayCountryName = country?.name || countryName;
@@ -3276,7 +3654,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
                   <div className="flex items-center gap-3">
                     <span className="analysis-print-flag inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-lg">
-                      {countryCode ? (
+                      {isImageUrl(country?.flag) ? (
+                        <img src={country?.flag} alt={displayCountryName} className="h-full w-full object-cover" />
+                      ) : countryCode ? (
                         <img src={`https://flagcdn.com/w40/${countryCode.toLowerCase()}.png`} alt={displayCountryName} className="h-full w-full object-cover" />
                       ) : (
                         country?.flag || getFlagEmoji(displayCountryName)
@@ -3519,7 +3899,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                 <div className="flex sm:w-44 print:hidden">
                     {studentDocuments.some(document => document.status !== 'archived' && document.documentTypeId === documentTypes.find(type => type.englishName.toLocaleLowerCase('tr-TR') === 'passport')?.id) ? (
                         <button
-                            onClick={() => setActiveTab('documents')}
+                             onClick={() => setActiveTab('application')}
                             className="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 shadow-sm transition-colors hover:bg-emerald-100"
                         >
                             <FileCheck className="w-4 h-4" />
@@ -3527,7 +3907,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                         </button>
                     ) : (
                         <button
-                            onClick={() => setActiveTab('documents')}
+                             onClick={() => setActiveTab('application')}
                             className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-indigo-600 shadow-sm transition-colors hover:bg-slate-50"
                         >
                             <FileDown className="w-4 h-4 text-slate-400" />
@@ -3614,13 +3994,13 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       `}</style>
       
       {/* Compact Header */}
-      <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4 border-b border-slate-200 pb-4 print:border-none">
-        <div className="flex flex-1 items-center gap-3 rounded-2xl border border-indigo-900/60 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 px-3 py-3 shadow-sm print:border-slate-300 print:bg-white">
+      <div className="border-b border-slate-200 pb-4 print:border-none">
+        <div className="flex min-h-[208px] w-full flex-wrap items-center gap-3 rounded-2xl border border-indigo-900/60 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 px-3 py-3 shadow-sm print:border-slate-300 print:bg-white">
           <button onClick={onBack} className="shrink-0 rounded-full p-2 text-slate-300 transition-colors hover:bg-white/10 hover:text-white print:hidden">
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div className="min-w-0 flex-1 overflow-x-auto px-1">
-            <div className="grid min-w-[680px] grid-cols-[minmax(210px,1fr)_1px_130px_1px_minmax(290px,1fr)] items-center gap-x-3 gap-y-3 text-[13px] text-slate-300 print:text-slate-600">
+            <div className="grid min-w-[1100px] grid-cols-[360px_1px_130px_1px_minmax(220px,1fr)_1px_308px] items-center gap-x-3 gap-y-3 text-[13px] text-slate-300 print:text-slate-600">
                 <div className="flex min-w-0 items-center gap-2">
                     <h2 className="truncate text-2xl font-bold text-white print:text-slate-800">{student.firstName} {student.lastName}</h2>
                     <button
@@ -3641,10 +4021,18 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                     <Mail className="h-4 w-4 shrink-0 text-slate-400" />
                     <span className="truncate">{student.email || '-'}</span>
                 </span>
+                <span className="h-12 w-px bg-white/15 print:hidden" />
+                <StudentAssignmentEditor
+                  studentId={student.id}
+                  branchId={student.branchId}
+                  assignedUserId={student.assignedUserId}
+                  representativeUserId={student.representativeUserId}
+                  onAssigned={assignment => setStudent(previous => ({ ...previous, ...assignment }))}
+                />
 
                 {student.parentInfo?.fullName && (
                     <>
-                        <div className="flex min-w-0 items-center gap-2 font-medium">
+                        <div className="col-start-1 flex min-w-0 items-center gap-2 font-medium">
                             <User className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
                             <span className="shrink-0 rounded-md bg-indigo-400/15 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200 print:bg-indigo-50 print:text-indigo-600">
                                 {student.parentInfo.relationship || 'Veli'}
@@ -3664,9 +4052,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                     </>
                 )}
 
-                {student.parent2Info?.fullName && (
+                {student.parent2Info?.fullName ? (
                     <>
-                        <div className="flex min-w-0 items-center gap-2 font-medium">
+                        <div className="col-start-1 flex min-w-0 items-center gap-2 font-medium">
                             <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                             <span className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200 print:bg-slate-100 print:text-slate-500">
                                 {student.parent2Info.relationship || 'Veli'}
@@ -3684,37 +4072,17 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                             <span className="truncate">{student.parent2Info.email || '-'}</span>
                         </span>
                     </>
+                ) : (
+                    <>
+                        <div aria-hidden="true" className="invisible col-start-1 flex h-5 min-w-0 items-center gap-2">İkinci veli</div>
+                        <span aria-hidden="true" className="invisible h-5 w-px" />
+                        <span aria-hidden="true" className="invisible h-5">Telefon</span>
+                        <span aria-hidden="true" className="invisible h-5 w-px" />
+                        <span aria-hidden="true" className="invisible h-5">E-posta</span>
+                    </>
                 )}
-            </div>
+           </div>
           </div>
-        </div>
-          
-        <div className="flex w-full shrink-0 flex-col items-end gap-3 mt-2 xl:mt-0 xl:w-auto">
-             {currentStage === PipelineStage.ANALYSE && (
-                <div className="flex items-center gap-1 bg-slate-50 p-1.5 rounded-xl border border-slate-200 shadow-sm w-full lg:w-auto print:hidden">
-                    {(['Mid', 'Hot', 'Super Hot'] as AnalyseStatus[]).map(status => (
-                        <button 
-                            key={status}
-                            onClick={() => handleSetAnalyseStatus(status)}
-                            className={`flex-1 lg:flex-none px-5 py-2 rounded-lg text-sm font-bold transition-all ${
-                                activeAnalyseStatus === status 
-                                ? 'bg-white text-indigo-600 shadow-sm border border-slate-200 ring-1 ring-slate-100' 
-                                : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'
-                            }`}
-                        >
-                            {status}
-                        </button>
-                    ))}
-                    <div className="w-px h-6 bg-slate-300 mx-2"></div>
-                    <button 
-                        onClick={handleRegisterRecord}
-                        className="flex-1 lg:flex-none px-6 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 hover:shadow-md transition-all shadow-sm text-sm font-bold flex items-center justify-center gap-2"
-                    >
-                        <CheckCircle className="w-4 h-4" />
-                        Process
-                    </button>
-                </div>
-             )}
         </div>
       </div>
 
@@ -3739,10 +4107,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
         </div>
         {[
           { id: 'profile', label: 'Profil', icon: User, visible: true },
-          { id: 'documents', label: 'Belgeler', icon: FileCheck, visible: true },
           { id: 'analysis', label: 'Analiz', icon: Sparkles, visible: currentStage === PipelineStage.ANALYSE || currentStage === PipelineStage.PROCESS },
-          { id: 'contracts', label: 'Sözleşme', icon: FileText, visible: currentStage === PipelineStage.PROCESS || currentStage === PipelineStage.ENROLLMENT },
-          { id: 'application', label: 'Başvurular', icon: Globe, visible: currentStage === PipelineStage.PROCESS || currentStage === PipelineStage.ENROLLMENT },
+          { id: 'application', label: 'Başvurular', icon: Globe, visible: canViewDocuments },
           { id: 'enrollment', label: 'Kabul & İşlem', icon: CheckCircle, visible: currentStage === PipelineStage.ENROLLMENT },
           { id: 'visa', label: 'Vize', icon: CreditCard, visible: currentStage === PipelineStage.ENROLLMENT || currentStage === PipelineStage.STUDENT },
           { id: 'accommodation', label: 'Konaklama', icon: BookOpen, visible: currentStage === PipelineStage.ENROLLMENT },
@@ -3763,14 +4129,14 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
       </div>
 
       {/* Content Area */}
-      <div id="student-printable-area" className="flex-1 overflow-y-auto pr-2 pb-10 student-content-area">
+      <div id="student-printable-area" className="flex flex-1 flex-col overflow-y-auto pr-2 pb-10 student-content-area">
         {activeTab === 'profile' && (
           <div className="space-y-6 animate-fade-in print:block print:space-y-6">
             {renderInterestedProgramsCard()}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 print:block print:space-y-6">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)] print:block print:space-y-6">
             
-            <div className="lg:col-span-2 space-y-6">
+            <div className="min-w-0 space-y-6">
                  {/* Academic Info */}
                   {shouldShowProfileBox('academic') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                     <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
@@ -3942,7 +4308,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                 </div>}
 
                 {/* Preferences */}
-                {shouldShowProfileBox('preferences') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none max-w-2xl">
+                {shouldShowProfileBox('preferences') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                      <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
                             <BookOpen className="w-5 h-5 text-indigo-600 print:text-black" />
@@ -4066,7 +4432,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                      )}
                 </div>}
 
-                {showLanguageEducationProfileBox && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none max-w-2xl">
+                {showLanguageEducationProfileBox && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                      <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
                             <Globe className="w-5 h-5 text-indigo-600 print:text-black" />
@@ -4091,9 +4457,21 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                 </div>}
             </div>
 
-            <div className="space-y-6 print:mt-6">
+            <div className="min-w-0 space-y-6 print:mt-6">
                 {(currentStage === PipelineStage.PROCESS || currentStage === PipelineStage.ENROLLMENT) && (
-                    <div className={`p-6 rounded-2xl border shadow-sm transition-all ${getProgressBg(documentStatus.percentage)} print:border-slate-300 print:bg-white`}>
+                    <div
+                        role="button"
+                        tabIndex={0}
+                         onClick={() => setActiveTab('application')}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                 setActiveTab('application');
+                            }
+                        }}
+                        className={`cursor-pointer p-6 rounded-2xl border shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${getProgressBg(documentStatus.percentage)} print:border-slate-300 print:bg-white`}
+                         aria-label="Başvurular sayfasındaki belgelere git"
+                    >
                         <div className="flex items-center justify-between mb-4">
                             <div className="flex items-center gap-2">
                                     <PieChart className={`w-5 h-5 ${getProgressColor(documentStatus.percentage).split(' ')[0]}`} />
@@ -4189,11 +4567,17 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                                 <div className="flex flex-wrap gap-4">
                                     {student.analysis.language.targetExam && (
                                         <div>
-                                            <div className="flex items-baseline gap-2">
-                                                <p className="text-[10px] text-slate-500 uppercase">Hedeflenen Sınav</p>
-                                                <p className="text-sm font-bold text-slate-800">{student.analysis.language.targetExam}</p>
-                                            </div>
-                                            {student.analysis.language.preparationNotes?.trim() && (
+                                             <div className="flex items-baseline gap-2">
+                                                 <p className="text-[10px] text-slate-500 uppercase">Hedeflenen Sınav</p>
+                                                 <p className="text-sm font-bold text-slate-800">{student.analysis.language.targetExam}</p>
+                                             </div>
+                                             {student.analysis.language.recommendedLatestExamMonth && (
+                                                 <div className="mt-2 flex items-baseline gap-2">
+                                                     <p className="text-[10px] text-slate-500 uppercase">Tavsiye Edilen En Geç Sınav Tarihi</p>
+                                                     <p className="text-sm font-bold text-slate-800">{student.analysis.language.recommendedLatestExamMonth}</p>
+                                                 </div>
+                                             )}
+                                             {student.analysis.language.preparationNotes?.trim() && (
                                                 <div className="mt-3 rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60">
                                                     <p className="text-sm font-black uppercase tracking-widest text-amber-700">Hazırlık Notları</p>
                                                     <p className="mt-1 text-base italic leading-relaxed text-amber-950">{student.analysis.language.preparationNotes}</p>
@@ -4225,7 +4609,10 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                     </div>
                 </div>}
 
-                {shouldShowProfileBox('citizenship') && renderCitizenshipCard()}
+            </div>
+
+            <div className="min-w-0 space-y-6 lg:col-span-2 xl:col-span-1 print:mt-6">
+                 {shouldShowProfileBox('citizenship') && renderCitizenshipCard()}
 
 
 
@@ -4246,7 +4633,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                         </button>
 
                     </div>
-                    <div className="grid grid-cols-1 gap-4">
+                 <div className="grid grid-cols-1 gap-4">
                         <DisplayField label="Spor" value={student.analysis?.social?.sports} />
                         <DisplayField label="Sanat" value={student.analysis?.social?.arts} />
                         <DisplayField label="Sosyal Çalışmalar" value={student.analysis?.social?.socialWork} />
@@ -4340,42 +4727,142 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
           </div>
         )}
 
-        {activeTab === 'documents' && (
-            <div className="animate-fade-in">
+        {activeTab === 'application' && canViewDocuments && (
+            <div className="order-2 mt-6 animate-fade-in">
                 <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm print:border-slate-300 print:shadow-none">
-                    <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                            <h3 className="font-bold text-slate-800">Başvuru İçin Gerekli Belgeler</h3>
-                            <p className="mt-1 text-sm text-slate-500">Eksik belgeleri buradan yükleyebilir veya mevcut dosyayı değiştirebilirsiniz.</p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 print:hidden">
-                            <button
-                                type="button"
-                                onClick={() => void handleViewAllDocumentsAsPdf()}
-                                disabled={isGeneratingDocumentsPdf || studentDocuments.length === 0}
-                                className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                {isGeneratingDocumentsPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                                Tüm Belgeleri PDF Gör
-                            </button>
-                            <span className="rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">
-                                Tamamlanan: {documentStatus.completed}
-                            </span>
-                            <span className="rounded-full bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700">
-                                Eksik: {documentStatus.missing.length}
-                            </span>
-                            <a
-                                href={missingDocumentsWhatsAppUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                onClick={() => void navigator.clipboard?.writeText(whatsAppDocumentMessage)}
-                                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700"
-                            >
-                                <MessageCircle className="h-4 w-4" />
-                                WhatsApp Gönder
-                            </a>
+                    <div className="mb-5 flex items-center justify-between gap-3 overflow-x-auto pb-1">
+                        <h3 className="shrink-0 font-bold text-slate-800">Başvuru İçin Gerekli Belgeler</h3>
+                        <div className="flex shrink-0 items-center gap-2 print:hidden">
+                                <button
+                                    type="button"
+                                    onClick={() => void handleViewAllDocumentsAsPdf()}
+                                    disabled={isGeneratingDocumentsPdf || studentDocuments.length === 0}
+                                    title="Tüm belgeleri PDF olarak görüntüle"
+                                    aria-label="Tüm belgeleri PDF olarak görüntüle"
+                                    className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    {isGeneratingDocumentsPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAdditionalDocumentPicker(previous => !previous)}
+                                    title="Ek belge ekle"
+                                    aria-label="Ek belge ekle"
+                                    className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-700 transition-colors hover:bg-amber-100"
+                                >
+                                    <Plus className="h-4 w-4" />
+                                </button>
+                                {googleDriveFolderId ? (
+                                    <a
+                                        href={`https://drive.google.com/drive/folders/${encodeURIComponent(googleDriveFolderId)}`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title="Öğrencinin Drive klasörünü aç"
+                                        aria-label="Öğrencinin Drive klasörünü aç"
+                                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-600 transition-colors hover:bg-blue-100"
+                                    >
+                                        <FolderOpen className="h-4 w-4" />
+                                    </a>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        disabled
+                                        title="Drive klasörü ilk belge yüklendikten sonra oluşur"
+                                        aria-label="Drive klasörü henüz oluşmadı"
+                                        className="inline-flex h-9 w-9 cursor-not-allowed items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-300"
+                                    >
+                                        <FolderOpen className="h-4 w-4" />
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => setShowWhatsAppDocumentList(previous => !previous)}
+                                    disabled={documentStatus.definitions.length === 0}
+                                    title="WhatsApp belge listesini aç"
+                                    aria-label="WhatsApp belge listesini aç"
+                                    className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-200 bg-white text-emerald-600 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-5 w-5 fill-current">
+                                        <path d="M12.04 2a9.84 9.84 0 0 0-8.52 14.76L2 22l5.38-1.41A9.96 9.96 0 1 0 12.04 2Zm0 17.92a8.1 8.1 0 0 1-4.13-1.13l-.3-.18-3.19.84.85-3.11-.2-.32a8.08 8.08 0 1 1 6.97 3.9Zm4.43-6.06c-.24-.12-1.44-.71-1.66-.79-.22-.08-.38-.12-.54.12-.16.24-.62.79-.76.95-.14.16-.28.18-.52.06-.24-.12-1.02-.38-1.95-1.2a7.31 7.31 0 0 1-1.35-1.68c-.14-.24-.01-.37.11-.49.11-.11.24-.28.36-.42.12-.14.16-.24.24-.4.08-.16.04-.3-.02-.42-.06-.12-.54-1.3-.74-1.78-.19-.47-.39-.4-.54-.41h-.46c-.16 0-.42.06-.64.3-.22.24-.84.82-.84 2s.86 2.32.98 2.48c.12.16 1.69 2.58 4.1 3.62.57.25 1.02.39 1.37.5.58.18 1.1.16 1.51.1.46-.07 1.44-.59 1.64-1.16.2-.57.2-1.06.14-1.16-.06-.1-.22-.16-.46-.28Z" />
+                                    </svg>
+                                </button>
+                                <span title={`${documentStatus.completed} belge tamamlandı`} className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-50 px-2.5 text-xs font-bold text-emerald-700">
+                                    <CheckCircle className="h-4 w-4" /> {documentStatus.completed}
+                                </span>
+                                <span title={`${documentStatus.missing.length} belge eksik`} className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-rose-50 px-2.5 text-xs font-bold text-rose-700">
+                                    <CircleX className="h-4 w-4" /> {documentStatus.missing.length}
+                                </span>
                         </div>
                     </div>
+                    {showWhatsAppDocumentList && (
+                        <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 print:hidden">
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                    <h4 className="text-sm font-black text-slate-800">WhatsApp Belge Listesi</h4>
+                                    <p className="mt-0.5 text-xs text-slate-500">Listeyi kopyalayıp istediğiniz görüşmeye yapıştırabilirsiniz.</p>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => void navigator.clipboard.writeText(whatsAppDocumentMessage)}
+                                        className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-emerald-700"
+                                    >
+                                        <Copy className="h-4 w-4" /> Listeyi Kopyala
+                                    </button>
+                                    <button type="button" onClick={() => setShowWhatsAppDocumentList(false)} className="rounded-lg p-2 text-slate-400 hover:bg-white hover:text-slate-700" aria-label="WhatsApp belge listesini kapat">
+                                        <X className="h-4 w-4" />
+                                    </button>
+                                </div>
+                            </div>
+                            <div className="space-y-2 rounded-xl border border-emerald-100 bg-white p-3">
+                                {documentStatus.definitions.map(document => {
+                                    const isUploaded = studentDocuments.some(uploaded => uploaded.documentTypeId === document.id && uploaded.status !== 'archived');
+                                    return (
+                                        <div key={document.id} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm font-semibold text-slate-700">
+                                            {isUploaded
+                                                ? <CheckCircle className="h-5 w-5 shrink-0 text-emerald-600" />
+                                                : <CircleX className="h-5 w-5 shrink-0 text-rose-600" />}
+                                            <span>{document.label}</span>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                    {showAdditionalDocumentPicker && (
+                        <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50/60 p-4 print:hidden">
+                            <div className="mb-3 flex items-center justify-between gap-3">
+                                <div>
+                                    <h4 className="text-sm font-black text-slate-800">Eklenebilecek Belgeler</h4>
+                                    <p className="mt-0.5 text-xs text-slate-500">Ek Liste belgelerini veya daha önce listeden kaldırdığınız Genel Liste belgelerini yeniden ekleyin.</p>
+                                </div>
+                                <button type="button" onClick={() => setShowAdditionalDocumentPicker(false)} className="rounded-lg p-1.5 text-slate-400 hover:bg-white hover:text-slate-700" aria-label="Ek belge listesini kapat">
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+                            {documentStatus.available.length > 0 ? (
+                                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                    {documentStatus.available.map(document => (
+                                        <button
+                                            key={document.id}
+                                            type="button"
+                                            disabled={savingDocumentRequirementId !== null}
+                                            onClick={() => void updateDocumentVisibility(document.id, true)}
+                                            className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-white px-3 py-2.5 text-left transition hover:border-amber-300 hover:bg-amber-50 disabled:cursor-wait disabled:opacity-60"
+                                        >
+                                            <span className="min-w-0">
+                                                <span className="block truncate text-xs font-bold text-slate-700">{document.label}</span>
+                                                <span className="mt-0.5 block text-[10px] font-semibold text-slate-400">{document.listType === 'general' ? 'Genel Liste' : 'Ek Liste'}</span>
+                                            </span>
+                                            {savingDocumentRequirementId === document.id ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-amber-600" /> : <Plus className="h-4 w-4 shrink-0 text-amber-600" />}
+                                        </button>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="rounded-xl border border-dashed border-amber-200 bg-white/70 p-4 text-center text-xs text-slate-500">Eklenebilecek başka belge bulunmuyor.</p>
+                            )}
+                        </div>
+                    )}
                     <div className="space-y-3">
                         {documentStatus.definitions.map(req => {
                             const savedNote = student.analysis?.documentRequirementNotes?.[req.id] || '';
@@ -4387,39 +4874,47 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                                      documentTypeId={req.id}
                                     label={req.label}
                                      description={req.description}
-                                     required={req.isRequired}
-                                     multiple={req.allowMultiple}
                                      documents={studentDocuments}
-                                     canUpload={req.requirement !== 'not_requested'}
-                                     headerAccessory={(
-                                         <select
-                                             value={req.requirement}
-                                             disabled={savingDocumentRequirementId !== null}
-                                             onChange={(event) => void updateDocumentRequirement(
-                                                 req.id,
-                                                 event.target.value as RequiredDocumentDefinition['requirement']
-                                             )}
-                                             aria-label={`${req.label} belge gereklilik durumu`}
-                                             className={`rounded-lg border px-2.5 py-2 text-xs font-bold outline-none transition focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-wait disabled:opacity-60 ${
-                                                 req.requirement === 'required'
-                                                     ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                                     : req.requirement === 'optional'
-                                                         ? 'border-amber-200 bg-amber-50 text-amber-700'
-                                                         : 'border-slate-200 bg-slate-100 text-slate-500'
-                                             }`}
-                                         >
-                                             <option value="required">Zorunlu</option>
-                                             <option value="optional">İsteğe Bağlı</option>
-                                             <option value="not_requested">İstenmiyor</option>
-                                         </select>
-                                     )}
-                                     onUpload={(file) => uploadDocument(req.id, file)}
+                                      headerLeadingAccessory={(
+                                          <button
+                                              type="button"
+                                              disabled={savingDocumentRequirementId !== null}
+                                              onClick={() => {
+                                                  if (window.confirm(`${req.label} belge listesinden kaldırılsın mı? Yüklenmiş dosyalar silinmeyecektir.`)) {
+                                                      void updateDocumentVisibility(req.id, false);
+                                                  }
+                                              }}
+                                              title="Belgeyi listeden kaldır"
+                                              aria-label={`${req.label} belgesini listeden kaldır`}
+                                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-600 transition hover:bg-rose-100 disabled:cursor-wait disabled:opacity-60"
+                                          >
+                                              {savingDocumentRequirementId === req.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                                          </button>
+                                      )}
+                                      headerAccessory={(
+                                         <div className="flex items-center gap-2">
+                                           <button
+                                              type="button"
+                                              onClick={() => setExpandedDocumentNotes(previous => ({
+                                                  ...previous,
+                                                  [req.id]: !previous[req.id],
+                                              }))}
+                                              title={expandedDocumentNotes[req.id] ? 'Belge notunu kapat' : 'Belge notu ekle'}
+                                              aria-label={`${req.label} belge notunu ${expandedDocumentNotes[req.id] ? 'kapat' : 'aç'}`}
+                                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-700 transition hover:bg-amber-100"
+                                          >
+                                              {expandedDocumentNotes[req.id] ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                                          </button>
+                                         </div>
+                                      )}
+                                     onUpload={(file, note) => uploadDocument(req.id, file, note)}
                                     onView={viewDocument}
-                                    onArchive={archiveDocument}
+                                    canDelete={!!currentUser && [UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.BRANCH_MANAGER, UserRole.CONSULTANT].includes(currentUser.role)}
+                                    onDelete={deleteDocument}
                                      onCreateShare={createDocumentShare}
                                      onRevokeShare={revokeDocumentShare}
                                  />
-                                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                                  {expandedDocumentNotes[req.id] && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
                                      <label htmlFor={`document-note-${req.id}`} className="text-xs font-black uppercase tracking-wider text-amber-700">
                                          Belge Notu
                                      </label>
@@ -4442,11 +4937,11 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                                              className="inline-flex items-center justify-center gap-2 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-black text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50"
                                          >
                                              {savingDocumentNoteId === req.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                                             Notu Kaydet
-                                         </button>
-                                     </div>
+                                              Notu Kaydet
+                                          </button>
+                                      </div>
+                                  </div>}
                                  </div>
-                                </div>
                             );
                         })}
                         {documentStatus.definitions.length === 0 && (
@@ -4458,89 +4953,360 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
         )}
 
         {activeTab === 'application' && (
-            <div className="space-y-6 animate-fade-in">
+            <div className="order-1 space-y-6 animate-fade-in">
                 <div className="flex justify-between items-center">
                     <h3 className="text-lg font-bold text-slate-800">Okul Başvuruları</h3>
-                    <button 
-                        onClick={() => setShowAppForm(true)}
-                        className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 text-sm font-medium"
-                    >
-                        <Plus className="w-4 h-4" /> Başvuru Ekle
-                    </button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => void handleDownloadApplicationReport()}
+                            disabled={isGeneratingApplicationReport}
+                            className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-rose-700 disabled:cursor-wait disabled:opacity-60"
+                        >
+                            {isGeneratingApplicationReport ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+                            {isGeneratingApplicationReport ? 'Hazırlanıyor...' : 'Rapor'}
+                        </button>
+                        <button 
+                            onClick={() => { setApplicationError(''); setShowAppForm(true); }}
+                            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 text-sm font-medium"
+                        >
+                            <Plus className="w-4 h-4" /> Başvuru Ekle
+                        </button>
+                    </div>
                 </div>
 
                 {showAppForm && (
-                     <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
-                         <div className="grid grid-cols-2 gap-4">
-                             <input placeholder="Okul Adı" value={newApp.universityName} onChange={e => setNewApp({...newApp, universityName: e.target.value})} className="border p-2 rounded text-sm"/>
-                             <input placeholder="Bölüm Adı" value={newApp.programName} onChange={e => setNewApp({...newApp, programName: e.target.value})} className="border p-2 rounded text-sm"/>
+                     <div className="space-y-5 rounded-2xl border border-slate-200 bg-slate-50 p-5">
+                         <div className="grid gap-4 md:grid-cols-3">
+                             <label className="space-y-1.5 text-xs font-bold text-slate-600">
+                                 Ülke
+                                 <select value={newApp.country || ''} onChange={event => setNewApp({ ...newApp, country: event.target.value, universityName: '', programName: '' })} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-700 outline-none focus:border-indigo-400">
+                                     <option value="">Ülke seçin</option>
+                                     {applicationCountries.map(country => <option key={String(country)} value={String(country)}>{String(country)}</option>)}
+                                 </select>
+                             </label>
+                              <div className="space-y-1.5 text-xs font-bold text-slate-600">
+                                  <p>Üniversite</p>
+                                  <SearchableApplicationSelect
+                                      disabled={!newApp.country}
+                                      value={newApp.universityName || ''}
+                                      options={applicationUniversities.map((university: any) => ({ value: university.name, label: university.name }))}
+                                      placeholder="Üniversite seçin"
+                                      searchPlaceholder="Üniversite ara..."
+                                      emptyMessage="Üniversite bulunamadı."
+                                      onChange={universityName => setNewApp({ ...newApp, universityName, programName: '' })}
+                                  />
+                              </div>
+                              <div className="space-y-1.5 text-xs font-bold text-slate-600">
+                                  <p>Bölüm</p>
+                                  <SearchableApplicationSelect
+                                      disabled={!newApp.universityName}
+                                      value={newApp.programName || ''}
+                                      options={applicationPrograms.map((program: any) => ({ value: program.name, label: program.name }))}
+                                      placeholder="Bölüm seçin"
+                                      searchPlaceholder="Bölüm ara..."
+                                      emptyMessage="Bölüm bulunamadı."
+                                      onChange={programName => setNewApp({ ...newApp, programName })}
+                                  />
+                              </div>
                          </div>
-                         <div className="flex gap-4">
-                             <select value={newApp.status} onChange={e => setNewApp({...newApp, status: e.target.value as any})} className="border p-2 rounded text-sm flex-1">
-                                 <option value="Başvuru Aşamasında">Başvuru Aşamasında</option>
-                                 <option value="Sonuç Bekleniyor">Sonuç Bekleniyor</option>
-                                 <option value="Şartlı Kabul">Şartlı Kabul</option>
-                                 <option value="Kabul">Kabul</option>
-                                 <option value="Red">Red</option>
-                             </select>
-                             <button onClick={handleAddApplication} className="bg-indigo-600 text-white px-6 py-2 rounded-lg font-bold">Ekle</button>
+                         <div className="flex justify-end gap-2">
+                             <button type="button" onClick={() => setShowAppForm(false)} className="rounded-xl px-4 py-2 text-sm font-bold text-slate-500 hover:bg-slate-100">Vazgeç</button>
+                             <button type="button" disabled={isAddingApplication || !newApp.country || !newApp.universityName || !newApp.programName} onClick={() => void handleAddApplication()} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">{isAddingApplication && <Loader2 className="h-4 w-4 animate-spin" />} Ekle</button>
                          </div>
                      </div>
                 )}
+                {applicationError && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">{applicationError}</div>}
 
-                <div className="grid grid-cols-1 gap-4">
-                    {student.applications?.map(app => (
-                        <div key={app.id} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
-                            <div className="flex gap-4 items-center">
-                                <div className="p-3 bg-indigo-50 rounded-lg text-indigo-600">
-                                    <GraduationCap className="w-6 h-6" />
+                <div className={`grid grid-cols-1 gap-4 ${(student.applications?.length || 0) <= 1 ? 'md:grid-cols-1' : 'md:grid-cols-2'} ${(student.applications?.length || 0) === 2 || (student.applications?.length || 0) === 4 ? 'xl:grid-cols-2' : (student.applications?.length || 0) >= 3 ? 'xl:grid-cols-3' : 'xl:grid-cols-1'}`}>
+                    {student.applications?.map(app => {
+                        const statusOption = APPLICATION_STATUS_OPTIONS.find(option => option.value === app.status) || APPLICATION_STATUS_OPTIONS[0];
+                        const StatusIcon = statusOption.Icon;
+                        const applicationUniversity = allUniversities.find((university: any) => university.name === app.universityName);
+                        const applicationCountry = allCountriesData.find(country => country.name === app.country);
+                        const applicationCountryCode = app.country ? getCountryCode(app.country) : '';
+                        return (
+                            <div key={app.id} className="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                                <div className="flex flex-col gap-4">
+                                    <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center">
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            {applicationUniversity?.logo ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setApplicationLogoPreview({ url: applicationUniversity.logo, universityName: app.universityName })}
+                                                    title="Logoyu büyüt"
+                                                    aria-label={`${app.universityName} logosunu büyüt`}
+                                                    className="group flex h-24 w-36 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:border-indigo-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                                                >
+                                                    <img src={applicationUniversity.logo} alt={`${app.universityName} logosu`} className="h-full w-full object-contain transition group-hover:scale-105" />
+                                                </button>
+                                            ) : (
+                                                <div className="flex h-24 w-36 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white shadow-sm">
+                                                    <GraduationCap className="h-12 w-12 text-indigo-400" />
+                                                </div>
+                                            )}
+                                            <div className="flex h-10 w-14 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50" title={app.country || 'Ülke bilgisi yok'}>
+                                                {isImageUrl(applicationCountry?.flag) ? (
+                                                    <img src={applicationCountry?.flag} alt={`${app.country} bayrağı`} className="h-full w-full object-cover" />
+                                                ) : applicationCountryCode ? (
+                                                    <img src={`https://flagcdn.com/w80/${applicationCountryCode.toLowerCase()}.png`} alt={`${app.country} bayrağı`} className="h-full w-full object-cover" />
+                                                ) : (
+                                                    <span className="text-xl">{app.country ? getFlagEmoji(app.country) : '🌐'}</span>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <div className="min-w-0">
+                                            <h4 className="font-bold text-slate-900">{app.universityName}</h4>
+                                            <p className={`text-sm ${app.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{app.programName}</p>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <div className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 ${statusOption.badgeClass}`}>
+                                            <StatusIcon className="h-4 w-4" />
+                                            <select value={app.status} onChange={event => void updateAppStatus(app.id, event.target.value as ApplicationStatus)} className="bg-transparent text-xs font-bold outline-none">
+                                                {APPLICATION_STATUS_OPTIONS.map(option => <option key={option.value} value={option.value} className="bg-white text-slate-900">{option.value}</option>)}
+                                            </select>
+                                        </div>
+                                        {(app.status === 'Kabul' || app.status === 'Şartlı Kabul') && (
+                                            <button onClick={() => handleEnrollment(app.id)} className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white shadow-md transition-all hover:bg-indigo-700">İşlem Sürecine Geç</button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            disabled={deletingApplicationId !== null}
+                                            onClick={() => void handleDeleteApplication(app)}
+                                            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                            aria-label={`${app.universityName} başvurusunu sil`}
+                                        >
+                                            {deletingApplicationId === app.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                                            Sil
+                                        </button>
+                                    </div>
                                 </div>
-                                <div>
-                                    <h4 className="font-bold text-slate-800">{app.universityName}</h4>
-                                    <p className="text-sm text-slate-500">{app.programName}</p>
+                                <div className="mt-4 flex-1 border-t border-slate-100 pt-4">
+                                    <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
+                                    {(app.notes || (app.noteItems?.length || 0) > 0) && (
+                                        <ul className="mb-3 space-y-2">
+                                            {app.notes && <li className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700"><span className="mt-1 text-indigo-500">•</span><span className="flex-1 whitespace-pre-wrap">{app.notes}</span><button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteLegacyApplicationNote(app.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button></li>}
+                                            {(app.noteItems || []).map(note => <li key={note.id} className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700"><span className="mt-1 text-indigo-500">•</span><span className="flex-1 whitespace-pre-wrap">{note.text}</span><button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteApplicationNote(app.id, note.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button></li>)}
+                                        </ul>
+                                    )}
+                                    <div className="flex gap-2">
+                                        <input value={applicationNoteInputs[app.id] || ''} onChange={event => setApplicationNoteInputs(previous => ({ ...previous, [app.id]: event.target.value }))} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void addApplicationNote(app.id); } }} placeholder="Yeni not yazın..." className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
+                                        <button type="button" disabled={!applicationNoteInputs[app.id]?.trim() || savingApplicationNoteId !== null} onClick={() => void addApplicationNote(app.id)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">{savingApplicationNoteId === app.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Not Ekle</button>
+                                    </div>
                                 </div>
                             </div>
-                            <div className="flex items-center gap-4">
-                                <select 
-                                    value={app.status} 
-                                    onChange={(e) => updateAppStatus(app.id, e.target.value as any)}
-                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-                                        app.status === 'Kabul' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                                        app.status === 'Red' ? 'bg-rose-50 text-rose-700 border-rose-200' :
-                                        'bg-slate-50 text-slate-600 border-slate-200'
-                                    }`}
-                                >
-                                    <option value="Başvuru Aşamasında">Başvuru Aşamasında</option>
-                                    <option value="Sonuç Bekleniyor">Sonuç Bekleniyor</option>
-                                    <option value="Şartlı Kabul">Şartlı Kabul</option>
-                                    <option value="Kabul">Kabul</option>
-                                    <option value="Red">Red</option>
-                                </select>
-                                {app.status === 'Kabul' && (
-                                    <button 
-                                        onClick={() => handleEnrollment(app.id)}
-                                        className="bg-indigo-600 text-white px-4 py-1.5 rounded-lg text-xs font-bold hover:bg-indigo-700 transition-all shadow-md"
-                                    >
-                                        İşlem Sürecine Geç
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    ))}
-                    {(!student.applications || student.applications.length === 0) && (
-                        <div className="p-10 border-2 border-dashed border-slate-200 rounded-2xl text-center text-slate-400">
-                            Henüz başvuru girişi yapılmadı.
-                        </div>
-                    )}
-                </div>
-            </div>
-        )}
+                        );
+                    })}
+                  </div>
+
+                 {applicationLogoPreview && createPortal(
+                     <div
+                         role="dialog"
+                         aria-modal="true"
+                         aria-label={`${applicationLogoPreview.universityName} logo önizlemesi`}
+                         onClick={() => setApplicationLogoPreview(null)}
+                         className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+                     >
+                         <div
+                             onClick={event => event.stopPropagation()}
+                             className="relative flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+                         >
+                             <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-5 py-4">
+                                 <h4 className="min-w-0 truncate font-bold text-slate-900">{applicationLogoPreview.universityName}</h4>
+                                 <button
+                                     type="button"
+                                     onClick={() => setApplicationLogoPreview(null)}
+                                     aria-label="Logo önizlemesini kapat"
+                                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                                 >
+                                     <X className="h-5 w-5" />
+                                 </button>
+                             </div>
+                             <div className="flex min-h-[320px] items-center justify-center bg-slate-50 p-6 sm:min-h-[480px] sm:p-10">
+                                 <img
+                                     src={applicationLogoPreview.url}
+                                     alt={`${applicationLogoPreview.universityName} logosu`}
+                                     className="max-h-[65vh] max-w-full object-contain"
+                                 />
+                             </div>
+                         </div>
+                     </div>,
+                     document.body
+                 )}
+
+                 <div aria-hidden="true" className="pointer-events-none fixed left-[-10000px] top-0 w-[1000px]">
+                     <div ref={applicationReportRef} className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                          <div className="flex items-end justify-between gap-4 border-b border-slate-200 pb-4">
+                              <div>
+                                  <p className="text-xs font-black uppercase tracking-widest text-indigo-600">Başvuru Raporu</p>
+                                  <h2 className="mt-1 text-2xl font-black text-slate-900">{student.firstName} {student.lastName}</h2>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                  <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Rapor Tarihi</p>
+                                  <p className="mt-1 text-sm font-bold text-slate-700">{new Intl.DateTimeFormat('tr-TR').format(new Date())}</p>
+                              </div>
+                          </div>
+
+                          <section>
+                              <div className="mb-3 flex items-center gap-2">
+                                  <GraduationCap className="h-5 w-5 text-indigo-600" />
+                                  <h4 className="text-sm font-black uppercase tracking-widest text-indigo-800">Okul Başvuruları</h4>
+                              </div>
+                              <div className="space-y-3">
+                                  {student.applications?.map(application => {
+                                      const university = allUniversities.find((item: any) => item.name === application.universityName);
+                                      const country = allCountriesData.find(item => item.name === application.country);
+                                      const countryCode = application.country ? getCountryCode(application.country) : '';
+                                      const hasNotes = Boolean(application.notes || application.noteItems?.length);
+                                      return (
+                                          <div key={application.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                                              <div className="flex items-center justify-between gap-4">
+                                                  <div className="flex min-w-0 items-center gap-4">
+                                                      <div className="flex shrink-0 items-center gap-2">
+                                                          <div className="flex h-28 w-48 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                                                              {university?.logo ? (
+                                                                  <img src={university.logo} alt={`${application.universityName} logosu`} className="h-full w-full object-contain" />
+                                                              ) : (
+                                                                  <GraduationCap className="h-12 w-12 text-indigo-400" />
+                                                              )}
+                                                          </div>
+                                                          <div className="flex h-10 w-14 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50" title={application.country || 'Ülke bilgisi yok'}>
+                                                              {isImageUrl(country?.flag) ? (
+                                                                  <img src={country?.flag} alt={`${application.country} bayrağı`} className="h-full w-full object-cover" />
+                                                              ) : countryCode ? (
+                                                                  <img src={`https://flagcdn.com/w80/${countryCode.toLowerCase()}.png`} alt={`${application.country} bayrağı`} className="h-full w-full object-cover" />
+                                                              ) : (
+                                                                  <span className="text-xl">{application.country ? getFlagEmoji(application.country) : '🌐'}</span>
+                                                              )}
+                                                          </div>
+                                                      </div>
+                                                      <div className="min-w-0">
+                                                          <p className="font-bold text-slate-900">{application.universityName}</p>
+                                                          <p className={`text-sm ${application.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{application.programName}</p>
+                                                      </div>
+                                                  </div>
+                                                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-black ${application.status === 'Kabul' ? 'bg-emerald-100 text-emerald-700' : application.status === 'Red' ? 'bg-rose-100 text-rose-700' : application.status === 'Şartlı Kabul' ? 'bg-amber-100 text-amber-700' : 'bg-indigo-100 text-indigo-700'}`}>
+                                                      {application.status}
+                                                  </span>
+                                              </div>
+                                              {hasNotes && (
+                                                  <div className="mt-4 border-t border-slate-100 pt-3">
+                                                      <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
+                                                      <ul className="space-y-1.5 text-sm text-slate-700">
+                                                          {application.notes && <li className="whitespace-pre-wrap">• {application.notes}</li>}
+                                                          {(application.noteItems || []).map(note => <li key={note.id} className="whitespace-pre-wrap">• {note.text}</li>)}
+                                                      </ul>
+                                                  </div>
+                                              )}
+                                          </div>
+                                      );
+                                  })}
+                                  {(!student.applications || student.applications.length === 0) && (
+                                      <p className="rounded-xl border border-dashed border-slate-200 p-4 text-sm text-slate-500">Henüz başvuru yapılan okul bulunmuyor.</p>
+                                  )}
+                              </div>
+                          </section>
+
+                          <section>
+                             <div className="mb-3 flex items-center gap-2">
+                                 <FileCheck className="h-5 w-5 text-emerald-600" />
+                                 <h4 className="text-sm font-black uppercase tracking-widest text-emerald-800">Başvuru İçin Gerekli Belgeler</h4>
+                             </div>
+                             <div className="mb-4 rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-sm shadow-yellow-200/60">
+                                 <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
+                                 <p className="mt-1 text-base italic leading-relaxed text-amber-950">
+                                     {student.firstName}, aşağıdaki belgeleri taratılmış şekilde PDF formatında{' '}
+                                     <span className="font-bold not-italic text-orange-600">{currentUser?.email || 'E-posta adresi tanımlanmamış'}</span>
+                                     {' '}adresine mail atabilirsin.
+                                 </p>
+                             </div>
+                             <div className="space-y-2">
+                                  {documentStatus.definitions.map(document => {
+                                         const isUploaded = studentDocuments.some(uploaded => uploaded.documentTypeId === document.id && uploaded.status !== 'archived');
+                                         const documentNote = student.analysis?.documentRequirementNotes?.[document.id]?.trim();
+                                         return (
+                                             <div key={document.id} className={`rounded-xl border p-3 ${isUploaded ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
+                                                 <div className="flex items-start gap-3">
+                                                     {isUploaded
+                                                         ? <CheckCircle className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                                                         : <CircleX className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" />}
+                                                     <div className="min-w-0 flex-1">
+                                                         <p className="text-sm font-bold text-slate-800">{document.label}</p>
+                                                         {document.description && <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-slate-600">{document.description}</p>}
+                                                         {documentNote && <p className="mt-2 whitespace-pre-wrap rounded-lg bg-amber-100 px-3 py-2 text-sm italic text-amber-950">{documentNote}</p>}
+                                                     </div>
+                                                 </div>
+                                             </div>
+                                         );
+                                     })}
+                                  {documentStatus.definitions.length === 0 && (
+                                     <p className="rounded-xl border border-dashed border-slate-200 p-4 text-sm text-slate-500">Başvuru için belge seçilmedi.</p>
+                                 )}
+                             </div>
+                         </section>
+
+                      </div>
+                 </div>
+             </div>
+         )}
 
         {activeTab === 'enrollment' && (
-            <div className="p-10 text-center bg-emerald-50 border border-emerald-100 rounded-2xl">
-                <CheckCircle className="w-12 h-12 text-emerald-600 mx-auto mb-4" />
-                <h3 className="text-xl font-bold text-emerald-900">Kayıt & İşlem Süreci</h3>
-                <p className="text-emerald-700 mt-2">Öğrenci okuldan kabul aldığı için kayıt ve vize işlemleri başlatılmıştır.</p>
+            <div className="space-y-5 animate-fade-in">
+                <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-6">
+                    <div className="flex items-center gap-3">
+                        <CheckCircle className="h-8 w-8 text-emerald-600" />
+                        <div>
+                            <h3 className="text-xl font-bold text-emerald-900">Kabul & İşlem Süreci</h3>
+                            <p className="mt-1 text-sm text-emerald-700">Seçilen okul için kayıt ve vize işlemleri başlatılmıştır.</p>
+                        </div>
+                    </div>
+                </div>
+                {enrollmentApplication ? (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                            <div className="flex items-center gap-4">
+                                <div className="flex shrink-0 items-center gap-2">
+                                    <div className="flex h-12 w-16 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                                        {isImageUrl(enrollmentCountry?.flag) ? (
+                                            <img src={enrollmentCountry?.flag} alt={`${enrollmentApplication.country} bayrağı`} className="h-full w-full object-cover" />
+                                        ) : enrollmentCountryCode ? (
+                                            <img src={`https://flagcdn.com/w80/${enrollmentCountryCode.toLowerCase()}.png`} alt={`${enrollmentApplication.country} bayrağı`} className="h-full w-full object-cover" />
+                                        ) : (
+                                            <span className="text-2xl">{enrollmentApplication.country ? getFlagEmoji(enrollmentApplication.country) : '🌐'}</span>
+                                        )}
+                                    </div>
+                                    <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+                                        {enrollmentUniversity?.logo ? (
+                                            <img src={enrollmentUniversity.logo} alt={`${enrollmentApplication.universityName} logosu`} className="h-full w-full object-contain" />
+                                        ) : (
+                                            <GraduationCap className="h-10 w-10 text-indigo-400" />
+                                        )}
+                                    </div>
+                                </div>
+                                <div>
+                                    <p className="text-xs font-bold uppercase tracking-wide text-slate-400">{enrollmentApplication.country}</p>
+                                    <h4 className="mt-1 text-xl font-black text-slate-900">{enrollmentApplication.universityName}</h4>
+                                    <p className="mt-1 font-semibold text-slate-700">{enrollmentApplication.programName}</p>
+                                </div>
+                            </div>
+                            <div className={`inline-flex items-center gap-2 self-start rounded-xl border px-3 py-2 text-sm font-bold sm:self-center ${enrollmentStatusOption.badgeClass}`}>
+                                <enrollmentStatusOption.Icon className="h-5 w-5" /> {enrollmentApplication.status}
+                            </div>
+                        </div>
+                        {(enrollmentApplication.notes || (enrollmentApplication.noteItems?.length || 0) > 0) && (
+                            <div className="mt-5 border-t border-slate-100 pt-4">
+                                <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
+                                <ul className="space-y-2 text-sm text-slate-700">
+                                    {enrollmentApplication.notes && <li>• {enrollmentApplication.notes}</li>}
+                                    {(enrollmentApplication.noteItems || []).map(note => <li key={note.id}>• {note.text}</li>)}
+                                </ul>
+                            </div>
+                        )}
+                    </div>
+                ) : (
+                    <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-sm text-slate-500">İşlem süreci için seçilmiş okul bulunmuyor.</div>
+                )}
             </div>
         )}
 
@@ -4904,22 +5670,43 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                         ? 'flex-1 overflow-auto bg-slate-200 p-3 print:overflow-visible print:bg-white print:p-0 sm:p-8'
                         : ''}>
 
-                    <div id="unic-analysis-report-area" className={`analysis-print-report space-y-6 ${isPrintPreviewOpen ? 'pointer-events-none fixed left-[-10000px] top-0 box-border w-[210mm] max-w-none bg-white p-[12mm]' : ''}`}>
+                     <div id="unic-analysis-report-area" className={`analysis-print-report space-y-6 ${isPrintPreviewOpen ? 'pointer-events-none fixed left-[-10000px] top-0 box-border w-[210mm] max-w-none bg-white p-[12mm]' : ''}`}>
+                      <UniversityRoadmap
+                          studentFirstName={student.id === initialStudent.id ? student.firstName : undefined}
+                          selectedCountries={student.id === initialStudent.id
+                              ? [
+                                  student.analysis?.preferences?.country1,
+                                  student.analysis?.preferences?.country2,
+                                  student.analysis?.preferences?.country3,
+                                  student.analysis?.preferences?.country4,
+                                  student.analysis?.preferences?.country5,
+                              ].filter((country): country is string => Boolean(country))
+                              : []}
+                          selectedPrograms={student.id === initialStudent.id
+                              ? [
+                                  student.analysis?.preferences?.program1,
+                                  student.analysis?.preferences?.program2,
+                              ].filter((program): program is string => Boolean(program))
+                              : []}
+                          printLayout={isPrintPreviewOpen}
+                      />
                       <div className="analysis-print-card analysis-print-header rounded-2xl border border-slate-200 bg-white p-6 shadow-sm print:border-slate-300 print:shadow-none">
-                           <p className="text-[15px] font-black uppercase tracking-widest text-slate-400">UNIC Öğrenci Analiz Raporu</p>
-                           <h2 className="mt-2 text-[27px] font-black text-slate-900">{student.firstName} {student.lastName}</h2>
-                          <p className="mt-1 text-[17px] font-bold text-slate-700">{getReportAcademicSummary().school}</p>
-                          <p className="mt-1 text-[17px] font-semibold text-slate-600">{getReportAcademicSummary().detail}</p>
+                           <p className="text-[15px] font-black uppercase tracking-widest text-slate-400">Öğrenci Analiz Raporu</p>
+                           <h2 className="mt-2 text-[29px] font-black text-slate-900">{student.firstName} {student.lastName}</h2>
+                          <p className="mt-1 whitespace-nowrap text-[clamp(12px,2vw,17px)] text-slate-700">
+                              <span className="font-bold">{getReportAcademicSummary().school}</span>
+                              <span className="ml-3 font-semibold text-slate-600">{getReportAcademicSummary().detail}</span>
+                          </p>
                      </div>
 
                      <AnalysisReportSection
                          sectionKey="language-proficiency"
-                         title="Dil Yeterliliği"
+                         title="DİL YETERLİLİĞİ"
                          className="analysis-print-card rounded-2xl border border-sky-100 bg-sky-50/60 p-5 shadow-sm"
                      >
                          <div className="mb-4 flex items-center gap-2">
-                             <Globe className="h-5 w-5 text-sky-600" />
-                             <h3 className="text-sm font-black uppercase tracking-widest text-sky-800">Dil Yeterliliği</h3>
+                             <MessageCircle className="h-5 w-5 text-sky-600" />
+                              <h3 className="text-sm font-black uppercase tracking-widest text-sky-800">DİL YETERLİLİĞİ</h3>
                          </div>
                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                              {student.analysis?.language?.hasTakenExam && [
@@ -4961,16 +5748,22 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                               )}
                               {student.analysis?.language?.targetExam && (
                                   <div className="rounded-xl border border-violet-100 bg-white p-3">
-                                      <div className="flex items-baseline gap-2">
-                                          <p className="text-[10px] font-black uppercase tracking-widest text-violet-600">Hedeflenen Sınav</p>
-                                          <p className="text-sm font-black text-slate-800">{student.analysis.language.targetExam}</p>
-                                      </div>
-                                  </div>
+                                       <div className="flex items-baseline gap-2">
+                                           <p className="text-[10px] font-black uppercase tracking-widest text-violet-600">Hedeflenen Sınav</p>
+                                           <p className="text-sm font-black text-slate-800">{student.analysis.language.targetExam}</p>
+                                       </div>
+                                       {student.analysis.language.recommendedLatestExamMonth && (
+                                           <div className="mt-2 flex items-baseline gap-2 border-t border-violet-100 pt-2">
+                                               <p className="text-[10px] font-black uppercase tracking-widest text-violet-600">Tavsiye Edilen En Geç Sınav Tarihi</p>
+                                               <p className="text-sm font-black text-slate-800">{student.analysis.language.recommendedLatestExamMonth}</p>
+                                           </div>
+                                       )}
+                                   </div>
                               )}
                               {student.analysis?.language?.preparationNotes?.trim() && (
-                                  <div className="flex items-baseline gap-3 rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60 sm:col-span-2 lg:col-span-3">
-                                      <p className="shrink-0 text-sm font-black uppercase tracking-widest text-amber-700">Hazırlık Notları</p>
-                                      <p className="text-base italic leading-relaxed text-amber-950">{student.analysis.language.preparationNotes}</p>
+                                  <div className="rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60 sm:col-span-2 lg:col-span-3">
+                                      <p className="text-sm font-black uppercase tracking-widest text-amber-700">Hazırlık Notları</p>
+                                      <p className="mt-1 text-base italic leading-relaxed text-amber-950">{student.analysis.language.preparationNotes}</p>
                                   </div>
                               )}
                          </div>
@@ -5012,92 +5805,96 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                            const departmentRecommendation = departmentDecisionStatus === 'decided'
                                ? DEPARTMENT_DECIDED_RECOMMENDATION
                                : DEPARTMENT_COACHING_RECOMMENDATION;
-                           const hasSecondDepartmentPreference = !!student.analysis?.preferences?.program2;
                            const countryPreferenceNote = student.analysis?.preferences?.countryPreferenceNote?.trim();
+                           const preferenceCount = selectedCountries.length + selectedDegrees.length;
+                           const preferenceGridClass = preferenceCount >= 5
+                               ? 'md:grid-cols-5'
+                               : preferenceCount === 4
+                                   ? 'md:grid-cols-4'
+                                   : 'md:grid-cols-3';
+                           const useCompactPreferenceCards = preferenceCount >= 4;
 
                            if (selectedCountries.length === 0 && selectedDegrees.length === 0 && !showDepartmentRecommendation && !countryPreferenceNote) return null;
 
                           return (
                               <AnalysisReportSection
                                   sectionKey="interested-education"
-                                   title="Ülke ve Bölüm Tercihleri"
+                                   title="ÜLKE VE BÖLÜM TERCİHLERİ"
                                   className="analysis-print-card analysis-print-preferences rounded-2xl border border-indigo-100 bg-indigo-50/60 p-5 shadow-sm"
                               >
                                   <div className="mb-4 flex items-center gap-2 pr-24">
-                                      <Sparkles className="h-4 w-4 text-indigo-600" />
-                                       <h3 className="text-sm font-black uppercase tracking-widest text-indigo-700">Ülke ve Bölüm Tercihleri</h3>
+                                      <Sparkles className="h-4 w-4 text-emerald-600" />
+                                        <h3 className="text-sm font-black uppercase tracking-widest text-emerald-800">ÜLKE VE BÖLÜM TERCİHLERİ</h3>
                                    </div>
 
-                                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                                        <div className="rounded-xl border border-indigo-100 bg-white p-3 shadow-sm md:col-span-2">
-                                            <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                                              {selectedCountries.map(country => {
-                                                  const countryCode = getCountryCode(country);
+                                   <div className="space-y-3">
+                                        {preferenceCount > 0 && (
+                                            <div className={`grid grid-cols-1 gap-2 ${preferenceGridClass}`}>
+                                               {selectedCountries.map(country => {
+                                                   const countryCode = getCountryCode(country);
+                                                   const configuredFlag = allCountriesData.find(item => (
+                                                       item.name.toLocaleLowerCase('tr-TR') === country.toLocaleLowerCase('tr-TR')
+                                                   ))?.flag;
 
                                                   return (
-                                                       <div key={country} className="analysis-print-country flex min-w-0 items-center gap-3 rounded-lg bg-slate-50 p-2">
-                                                          <span className="analysis-print-flag inline-flex h-11 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white text-xl shadow-sm">
-                                                              {countryCode ? (
+                                                        <div key={country} className={`analysis-print-country flex min-w-0 items-center rounded-xl border border-indigo-100 bg-white shadow-sm ${useCompactPreferenceCards ? 'gap-2 p-2' : 'gap-3 p-3'}`}>
+                                                           <span className={`analysis-print-flag inline-flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white text-xl shadow-sm ${useCompactPreferenceCards ? 'h-10 w-12' : 'h-14 w-20'}`}>
+                                                               {isImageUrl(configuredFlag) ? (
+                                                                   <img
+                                                                      src={configuredFlag}
+                                                                      alt={country}
+                                                                      className="h-full w-full object-cover"
+                                                                  />
+                                                              ) : countryCode ? (
                                                                   <img
                                                                       src={`https://flagcdn.com/w80/${countryCode.toLowerCase()}.png`}
                                                                       alt={country}
                                                                       className="h-full w-full object-cover"
                                                                   />
                                                               ) : (
-                                                                  getFlagEmoji(country)
-                                                              )}
-                                                          </span>
-                                                          <span className="text-sm font-black text-slate-800">{country}</span>
-                                                      </div>
+                                                                   getFlagEmoji(country)
+                                                               )}
+                                                           </span>
+                                                           <span className={`${useCompactPreferenceCards ? 'text-xs' : 'text-sm'} min-w-0 break-words font-black leading-snug text-slate-800`}>{country}</span>
+                                                       </div>
                                                    );
                                                })}
-                                           </div>
-                                       </div>
-                                       {countryPreferenceNote && (
-                                           <div className="rounded-xl border border-indigo-100 bg-white p-3 shadow-sm md:col-span-2">
-                                               <p className="text-[10px] font-black uppercase tracking-widest text-indigo-500">Ülke Tercihi Notu</p>
-                                               <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-600">{countryPreferenceNote}</p>
-                                           </div>
-                                       )}
+                                               {selectedDegrees.map(({ degreeName, degreeNote, preferenceNumber }) => {
+                                                   const degree = mainDegreeDetails.find(item => normalizeDefinitionLookupValue(item.name) === normalizeDefinitionLookupValue(degreeName));
 
-                                        {(selectedDegrees.length > 0 || showDepartmentRecommendation) && <div className="space-y-3 md:col-span-2">
-                                            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                                              {selectedDegrees.map(({ degreeName, degreeNote, preferenceNumber }) => {
-                                                  const degree = mainDegreeDetails.find(item => normalizeDefinitionLookupValue(item.name) === normalizeDefinitionLookupValue(degreeName));
-
-                                                  return (
-                                                      <div key={`${preferenceNumber}-${degreeName}`} className="flex items-center gap-3 rounded-xl border border-indigo-100 bg-white p-3 shadow-sm">
-                                                          <div className="aspect-square h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-indigo-100 bg-indigo-50">
-                                                              {degree?.imageUrl ? (
-                                                                  <img src={degree.imageUrl} alt={degreeName} className="h-full w-full object-cover" />
+                                                   return (
+                                                       <div key={`${preferenceNumber}-${degreeName}`} className={`flex min-w-0 items-center rounded-xl border border-indigo-100 bg-white shadow-sm ${useCompactPreferenceCards ? 'gap-2 p-2' : 'gap-3 p-3'}`}>
+                                                           <div className={`aspect-square shrink-0 overflow-hidden rounded-xl border border-indigo-100 bg-indigo-50 ${useCompactPreferenceCards ? 'h-12 w-12' : 'h-20 w-20'}`}>
+                                                               {degree?.imageUrl ? (
+                                                                   <img src={degree.imageUrl} alt={degreeName} className="h-full w-full object-cover" />
                                                               ) : (
                                                                   <div className="flex h-full w-full items-center justify-center text-indigo-300">
                                                                       <GraduationCap className="h-7 w-7" />
                                                                   </div>
                                                               )}
                                                           </div>
-                                                          <div className="min-w-0 flex-1">
-                                                              <p className="mb-1 text-[10px] font-black uppercase tracking-widest text-indigo-500">{preferenceNumber}. Tercih</p>
-                                                              <h4 className="text-sm font-black leading-snug text-slate-800">{degreeName}</h4>
-                                                              {degreeNote && <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-500">{degreeNote}</p>}
-                                                          </div>
-                                                       </div>
+                                                           <div className="min-w-0 flex-1">
+                                                               <p className="mb-1 text-[10px] font-black uppercase tracking-widest text-indigo-500">{preferenceNumber}. Tercih</p>
+                                                               <h4 className={`${useCompactPreferenceCards ? 'text-xs' : 'text-sm'} break-words font-black leading-snug text-slate-800`}>{degreeName}</h4>
+                                                               {degreeNote && <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-500">{degreeNote}</p>}
+                                                           </div>
+                                                        </div>
                                                    );
                                                })}
-                                               {showDepartmentRecommendation && !hasSecondDepartmentPreference && (
-                                                    <div className="rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60">
-                                                        <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
-                                                        <p className="mt-1 text-base italic leading-relaxed text-amber-950">{departmentRecommendation}</p>
-                                                   </div>
-                                               )}
-                                           </div>
-                                           {showDepartmentRecommendation && hasSecondDepartmentPreference && (
-                                                <div className="rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60">
-                                                    <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
-                                                    <p className="mt-1 text-base italic leading-relaxed text-amber-950">{departmentRecommendation}</p>
-                                               </div>
-                                           )}
-                                       </div>}
+                                            </div>
+                                        )}
+                                        {countryPreferenceNote && (
+                                            <div className="rounded-xl border border-indigo-100 bg-white p-3 shadow-sm">
+                                                <p className="text-[10px] font-black uppercase tracking-widest text-indigo-500">Ülke Tercihi Notu</p>
+                                                <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-600">{countryPreferenceNote}</p>
+                                            </div>
+                                        )}
+                                        {showDepartmentRecommendation && (
+                                                 <div className="rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60">
+                                                     <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
+                                                     <p className="mt-1 text-base italic leading-relaxed text-amber-950">{departmentRecommendation}</p>
+                                                </div>
+                                        )}
                                    </div>
                                </AnalysisReportSection>
                           );
@@ -5162,16 +5959,15 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                     <div ref={universityOffersRef} className="scroll-mt-4">
                       <AnalysisReportSection
                           sectionKey="university-offers"
-                          title="Üniversite Önerileri"
+                          title="ÜNİVERSİTE ÖNERİLERİ"
                           className="analysis-print-card overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm print:border-slate-300 print:shadow-none"
                       >
                         <div className="flex items-center justify-between border-b border-slate-100 px-6 py-5">
                             <div>
-                                <h3 className="flex items-center gap-2 font-bold text-slate-800">
-                                    <GraduationCap className="h-5 w-5 text-indigo-600" />
-                                    Üniversite Önerileri
+                                <h3 className="flex items-center gap-2 text-sm font-black uppercase tracking-widest text-emerald-800">
+                                    <GraduationCap className="h-5 w-5 text-emerald-600" />
+                                    ÜNİVERSİTE ÖNERİLERİ
                                 </h3>
-                                <p className="mt-0.5 text-xs text-slate-400">Seçilen üniversite ve bölüm eşleşmeleri</p>
                             </div>
                             <div className="flex flex-wrap items-center justify-end gap-2" data-pdf-hidden="true">
                                 {universityOffers.length > 0 && (
@@ -5208,6 +6004,13 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                         </div>
 
                         {universityOffers.length > 0 ? (
+                            <>
+                            <div className="mx-6 mt-6 rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60">
+                                <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
+                                <p className="mt-1 text-base italic leading-relaxed text-amber-950">
+                                    {student.firstName}, taleplerin doğrultusunda aşağıdaki okulları hazırladım. Bölüm linklerine tıklayarak içerikleri inceleyip başvuru yapma konusunda kararını bana iletir misin?
+                                </p>
+                            </div>
                             <div className="grid grid-cols-1 gap-4 p-6 lg:grid-cols-2">
                                 {universityOffers.map(offer => {
                                     const university = allUniversities.find((item: any) => item.name === offer.universityName);
@@ -5301,6 +6104,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                                     );
                                 })}
                             </div>
+                            </>
                         ) : (
                             <div className="px-6 py-10 text-center">
                                 <p className="text-sm font-semibold text-slate-500">Henüz üniversite önerisi eklenmedi.</p>
@@ -5433,14 +6237,14 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                         return (
                             <AnalysisReportSection
                                 sectionKey="suggested-universities"
-                                title="Uygun Bölümler"
+                                title="UYGUN BÖLÜMLER"
                                 className="analysis-print-card bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border-slate-300 print:shadow-none"
                             >
                                     <div className="flex flex-col gap-4 mb-5 lg:flex-row lg:items-center lg:justify-between">
                                      <div>
-                                         <h3 className="font-bold text-slate-800 flex items-center gap-2">
-                                              <GraduationCap className="w-5 h-5 text-indigo-600" />
-                                              Uygun Bölümler
+                                         <h3 className="flex items-center gap-2 text-sm font-black uppercase tracking-widest text-sky-800">
+                                               <GraduationCap className="w-5 h-5 text-sky-600" />
+                                               UYGUN BÖLÜMLER
                                          </h3>
                                          <p className="text-xs text-slate-400 mt-0.5">Üniversite Araştırması sonuçları gibi kartlardan okul ve bölüm seçin</p>
                                      </div>
@@ -5607,59 +6411,6 @@ const StudentDetail: React.FC<StudentDetailProps> = ({ student: initialStudent, 
                             </AnalysisReportSection>
                          );
                      })()}
-
-                    {documentStatus.definitions.some(document => document.requirement !== 'not_requested') && (
-                        <AnalysisReportSection
-                            sectionKey="application-documents"
-                            title="Başvuru için gerekli belgeler"
-                            className="analysis-print-card rounded-2xl border border-emerald-100 bg-emerald-50/40 p-5 shadow-sm"
-                        >
-                            <div className="mb-4 flex items-center gap-2">
-                                <FileCheck className="h-5 w-5 text-emerald-600" />
-                                <h3 className="text-sm font-black uppercase tracking-widest text-emerald-800">Başvuru için gerekli belgeler</h3>
-                            </div>
-                            <div className="grid grid-cols-1 gap-2">
-                                {documentStatus.definitions
-                                    .filter(document => document.requirement !== 'not_requested')
-                                    .map(document => {
-                                        const isUploaded = studentDocuments.some(uploaded => (
-                                            uploaded.documentTypeId === document.id && uploaded.status !== 'archived'
-                                        ));
-                                        const studentDocumentNote = student.analysis?.documentRequirementNotes?.[document.id]?.trim();
-
-                                        return (
-                                            <div key={document.id} className="space-y-2">
-                                                <div className={`rounded-xl border p-3 ${isUploaded ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-white'}`}>
-                                                    <div className="flex items-start gap-3">
-                                                        {isUploaded ? (
-                                                            <CheckCircle className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
-                                                        ) : (
-                                                            <CircleX className="mt-0.5 h-5 w-5 shrink-0 text-slate-300" />
-                                                        )}
-                                                        <div className="min-w-0 flex-1">
-                                                            <div className="flex flex-wrap items-center gap-2">
-                                                                <p className="text-sm font-bold text-slate-800">{document.label}</p>
-                                                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-black uppercase tracking-wider ${document.requirement === 'required' ? 'bg-rose-50 text-rose-600' : 'bg-amber-50 text-amber-700'}`}>
-                                                                    {document.requirement === 'required' ? 'Zorunlu' : 'İsteğe Bağlı'}
-                                                                </span>
-                                                            </div>
-                                                            {document.description && (
-                                                                <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-600">{document.description}</p>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                {studentDocumentNote && (
-                                                    <div className="rounded-sm border border-yellow-200 bg-yellow-100 p-3 shadow-sm shadow-yellow-200/60">
-                                                        <p className="whitespace-pre-wrap text-sm italic leading-relaxed text-amber-950">{studentDocumentNote}</p>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        );
-                                    })}
-                            </div>
-                        </AnalysisReportSection>
-                    )}
 
                     </div>
                     {isPrintPreviewOpen && (

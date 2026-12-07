@@ -229,6 +229,11 @@ const Login = () => {
               )}
             </form>
           </div>
+          <nav className="mt-5 flex items-center justify-center gap-4 text-xs text-slate-500" aria-label="Yasal bağlantılar">
+            <a href="/privacy-policy" className="hover:text-slate-800">Gizlilik Politikası</a>
+            <span aria-hidden="true">•</span>
+            <a href="/terms-of-service" className="hover:text-slate-800">Kullanım Koşulları</a>
+          </nav>
         </div>
       </div>
     </div>

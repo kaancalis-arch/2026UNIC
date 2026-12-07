@@ -7,6 +7,7 @@ export interface DocumentTypeDefinition {
   note: string;
   fileType: string;
   allowMultiple: boolean;
+  listType: 'general' | 'additional';
   isActive: boolean;
   isRequired: boolean;
   sortOrder: number;
@@ -19,6 +20,7 @@ const mapDocumentType = (row: any): DocumentTypeDefinition => ({
   note: row.note || '',
   fileType: row.file_type,
   allowMultiple: Boolean(row.allow_multiple),
+  listType: row.list_type === 'additional' ? 'additional' : 'general',
   isActive: Boolean(row.is_active),
   isRequired: Boolean(row.is_required),
   sortOrder: Number(row.sort_order) || 0,
@@ -30,7 +32,7 @@ export const documentTypeService = {
 
     const { data, error } = await supabase
       .from('document_types')
-      .select('id, name, english_name, note, file_type, allow_multiple, is_active, is_required, sort_order')
+      .select('id, name, english_name, note, file_type, allow_multiple, list_type, is_active, is_required, sort_order')
       .order('sort_order', { ascending: true })
       .order('name', { ascending: true });
 
@@ -48,7 +50,8 @@ export const documentTypeService = {
       english_name: documentType.englishName.trim(),
       note: documentType.note.trim(),
       file_type: documentType.fileType.trim(),
-      allow_multiple: documentType.allowMultiple,
+      allow_multiple: true,
+      list_type: documentType.listType,
       is_active: documentType.isActive,
       is_required: documentType.isRequired,
       sort_order: documentType.sortOrder,
@@ -58,7 +61,7 @@ export const documentTypeService = {
       ? supabase.from('document_types').update(payload).eq('id', documentType.id)
       : supabase.from('document_types').insert(payload);
     const { data, error } = await query
-      .select('id, name, english_name, note, file_type, allow_multiple, is_active, is_required, sort_order')
+      .select('id, name, english_name, note, file_type, allow_multiple, list_type, is_active, is_required, sort_order')
       .single();
 
     if (error) throw error;

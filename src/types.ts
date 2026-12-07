@@ -26,12 +26,21 @@ export interface Branch {
 
 export type ApplicationStatus = 'Başvuru Aşamasında' | 'Sonuç Bekleniyor' | 'Şartlı Kabul' | 'Kabul' | 'Red';
 
+export interface ApplicationNote {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface UniversityApplication {
   id: string;
+  country?: string;
   universityName: string;
   programName: string;
   status: ApplicationStatus;
+  isEnrollmentTarget?: boolean;
   notes?: string;
+  noteItems?: ApplicationNote[];
 }
 
 export interface UniversityOffer extends UniversityApplication {
@@ -123,6 +132,7 @@ export interface AnalysisReport {
     isPreparingForExam?: boolean; // Hazırlandığın bir dil sınavı var mı? OR Tekrar Sınava girecek misin?
     targetExam?: string; // e.g., IELTS UKVI
     examDate?: string; // Ne zaman sınava girmeyi planlıyorsun? (Future)
+    recommendedLatestExamMonth?: string;
     hasRegisteredForExam?: boolean;
     examRegistrationDate?: string;
     wantsTutoring?: boolean; // Deneme Sınavına Katılmak ve Özel Ders hakkında bilgi almak ister misin?
@@ -214,6 +224,7 @@ export interface StudentDocument {
   mimeType?: string;
   sizeBytes?: number;
   checksumSha256?: string;
+  googleDriveFolderId?: string;
   version?: number;
   status?: 'uploaded' | 'approved' | 'rejected' | 'archived';
   archivedAt?: string;
@@ -275,6 +286,7 @@ export interface Student {
   // Assignment (stored in the legacy student_profiles.counselor_id column)
   branchId?: string;
   assignedUserId?: string;
+  representativeUserId?: string;
   studentUserId?: string;
 
   // Stage Specific Data

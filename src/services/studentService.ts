@@ -1,6 +1,6 @@
 
 import { supabase } from './supabaseClient';
-import { Student, PipelineStage, UserRole } from '../types';
+import { Student, PipelineStage } from '../types';
 
 // Helpers to map snake_case DB columns to camelCase TS props
 function mapDbToStudent(row: any): Student {
@@ -48,6 +48,7 @@ function mapDbToStudent(row: any): Student {
         branchId: row.branch_id,
         // counselor_id is retained in the database to avoid a risky column rename.
         assignedUserId: row.counselor_id,
+        representativeUserId: row.representative_id,
         studentUserId: row.student_user_id,
         analyseStatus: row.analyse_status,
         applications: row.applications || [],
@@ -141,6 +142,7 @@ function mapStudentToDb(student: Partial<Student>): any {
         counselor_notes: student.counselorNotes,
         branch_id: student.branchId === '' ? null : student.branchId,
         counselor_id: student.assignedUserId === '' ? null : student.assignedUserId,
+        representative_id: student.representativeUserId === '' ? null : student.representativeUserId,
         analyse_status: student.analyseStatus,
         applications: student.applications,
         visa_status: student.visaStatus,
@@ -155,36 +157,28 @@ function mapStudentToDb(student: Partial<Student>): any {
     return dbObj;
 }
 
-const ASSIGNABLE_ROLES = new Set<UserRole>([
-    UserRole.CONSULTANT,
-    UserRole.REPRESENTATIVE,
-    UserRole.STUDENT_REPRESENTATIVE
-]);
+const STUDENT_LIST_CACHE_MS = 60 * 1000;
+let studentListCache: { value: Student[]; expiresAt: number } | null = null;
+let pendingStudentList: Promise<Student[]> | null = null;
 
-async function validateAssignment(student: Partial<Student>): Promise<void> {
-    if (!student.assignedUserId) return;
-    if (!student.branchId) {
-        throw new Error('Sorumlu kullanıcı atamak için öğrencinin şubesi belirtilmelidir.');
-    }
+export function invalidateStudentListCache(): void {
+    studentListCache = null;
+    pendingStudentList = null;
+}
+
+async function fetchAllStudents(): Promise<Student[]> {
     if (!supabase) throw new Error('Supabase yapılandırması bulunamadı.');
+    const { data, error } = await supabase
+        .from('student_profiles')
+        .select('*')
+        .order('created_at', { ascending: false });
 
-    const { data: assignedUser, error } = await supabase
-        .from('system_users')
-        .select('id, role, status, branch_id')
-        .eq('id', student.assignedUserId)
-        .maybeSingle();
-
-    if (error) throw new Error(error.message || 'Sorumlu kullanıcı doğrulanamadı.');
-    if (!assignedUser) throw new Error('Seçilen sorumlu kullanıcı bulunamadı.');
-    if (!ASSIGNABLE_ROLES.has(assignedUser.role as UserRole)) {
-        throw new Error('Öğrenci yalnızca Danışman, Temsilci veya Öğrenci Temsilcisine atanabilir.');
+    if (error) {
+        console.error('Öğrenci sorgusu başarısız:', error);
+        throw new Error('Öğrenciler yüklenemedi. Lütfen tekrar deneyin.');
     }
-    if (assignedUser.status !== 'active') {
-        throw new Error('Öğrenci yalnızca aktif bir kullanıcıya atanabilir.');
-    }
-    if (assignedUser.branch_id !== student.branchId) {
-        throw new Error('Öğrenci ile sorumlu kullanıcı aynı şubede olmalıdır.');
-    }
+    if (!data) throw new Error('Öğrenci verisi alınamadı. Lütfen tekrar deneyin.');
+    return data.map(mapDbToStudent);
 }
 
 export const studentService = {
@@ -208,21 +202,20 @@ export const studentService = {
         return mapDbToStudent(data.profile);
     },
 
-    async getAll(): Promise<Student[]> {
-        if (!supabase) throw new Error('Supabase yapılandırması bulunamadı.');
-
-        const { data, error } = await supabase
-            .from('student_profiles')
-            .select('*')
-            .order('created_at', { ascending: false });
-
-        if (error) {
-            console.error('Öğrenci sorgusu başarısız:', error);
-            throw new Error('Öğrenciler yüklenemedi. Lütfen tekrar deneyin.');
+    async getAll(forceRefresh = false): Promise<Student[]> {
+        if (!forceRefresh && studentListCache && studentListCache.expiresAt > Date.now()) {
+            return studentListCache.value;
         }
-        if (!data) throw new Error('Öğrenci verisi alınamadı. Lütfen tekrar deneyin.');
+        if (!forceRefresh && pendingStudentList) return pendingStudentList;
 
-        return data.map(mapDbToStudent);
+        const request = fetchAllStudents().then(value => {
+            studentListCache = { value, expiresAt: Date.now() + STUDENT_LIST_CACHE_MS };
+            return value;
+        }).finally(() => {
+            if (pendingStudentList === request) pendingStudentList = null;
+        });
+        pendingStudentList = request;
+        return request;
     },
 
     async findDuplicateContact(email?: string, phone?: string, excludeId?: string): Promise<Student | null> {
@@ -288,18 +281,9 @@ export const studentService = {
             throw new Error('En az bir program seçilmelidir.');
         }
 
-        if (student.branchId || student.assignedUserId) {
-            throw new Error('Öğrenciyi önce atanmamış oluşturun; şube ve sorumlu için Öğrenci Atamaları sayfasını kullanın.');
-        }
-
-        await validateAssignment(student);
-
         if (!supabase) throw new Error('Supabase yapılandırması bulunamadı.');
 
         const dbStudent = mapStudentToDb(student);
-        delete dbStudent.branch_id;
-        delete dbStudent.counselor_id;
-
         try {
             const { data, error } = await supabase
                 .from('student_profiles')
@@ -313,7 +297,9 @@ export const studentService = {
             }
             if (!data) throw new Error("No data returned from insert");
 
-            return mapDbToStudent(data);
+            const createdStudent = mapDbToStudent(data);
+            invalidateStudentListCache();
+            return createdStudent;
         } catch (err: any) {
             console.error('Error in studentService.create:', err);
             throw err; // Re-throw to be caught by the UI
@@ -323,11 +309,11 @@ export const studentService = {
     async update(id: string, updates: Partial<Student>): Promise<void> {
         if (!supabase) throw new Error('Supabase yapılandırması bulunamadı.');
 
-        const updatesAssignment = updates.assignedUserId !== undefined || updates.branchId !== undefined;
+        const updatesAssignment = updates.assignedUserId !== undefined || updates.representativeUserId !== undefined || updates.branchId !== undefined;
         if (updatesAssignment) {
             const { data: currentStudent, error } = await supabase
                 .from('student_profiles')
-                .select('branch_id, counselor_id')
+                .select('branch_id, counselor_id, representative_id')
                 .eq('id', id)
                 .single();
 
@@ -338,7 +324,10 @@ export const studentService = {
             const requestedAssignedUserId = updates.assignedUserId === undefined
                 ? currentStudent.counselor_id
                 : updates.assignedUserId || null;
-            if (requestedBranchId !== currentStudent.branch_id || requestedAssignedUserId !== currentStudent.counselor_id) {
+            const requestedRepresentativeId = updates.representativeUserId === undefined
+                ? currentStudent.representative_id
+                : updates.representativeUserId || null;
+            if (requestedBranchId !== currentStudent.branch_id || requestedAssignedUserId !== currentStudent.counselor_id || requestedRepresentativeId !== currentStudent.representative_id) {
                 throw new Error('Şube ve sorumlu değişikliklerini Öğrenci Atamaları sayfasından yapın.');
             }
         }
@@ -346,6 +335,7 @@ export const studentService = {
         const dbUpdates = mapStudentToDb(updates);
         delete dbUpdates.branch_id;
         delete dbUpdates.counselor_id;
+        delete dbUpdates.representative_id;
 
         try {
             const { data, error } = await supabase
@@ -362,6 +352,7 @@ export const studentService = {
             if (!data || data.id !== id) {
                 throw new Error('Öğrenci kaydı bulunamadı veya bu kayıt için güncelleme yetkiniz yok.');
             }
+            invalidateStudentListCache();
         } catch (err: any) {
             console.error('Unexpected error updating student:', err);
             throw err;
@@ -383,6 +374,7 @@ export const studentService = {
             if (!data || data.length === 0) {
                 throw new Error("VERİTABANI YETKİ HATASI: Kayıt silinemedi. Lütfen Supabase'de 'student_profiles' tablosu için DELETE RLS Policy (Silme izni) eklediğinizden emin olun.");
             }
+            invalidateStudentListCache();
         } catch (err: any) {
             console.error('Unexpected error deleting student:', err);
             throw err;

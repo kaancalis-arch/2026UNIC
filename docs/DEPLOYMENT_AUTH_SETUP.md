@@ -60,6 +60,10 @@ FIRECRAWL_API_KEY=<FIRECRAWL_API_KEY>
 AI_PROVIDER=openai
 OPENAI_API_KEY=<OPENAI_API_KEY>
 OPENAI_MODEL=gpt-5.6-luna
+GOOGLE_DRIVE_CLIENT_ID=<OAUTH_WEB_CLIENT_ID>
+GOOGLE_DRIVE_CLIENT_SECRET=<OAUTH_WEB_CLIENT_SECRET>
+GOOGLE_DRIVE_REFRESH_TOKEN=<OFFLINE_REFRESH_TOKEN>
+GOOGLE_DRIVE_ROOT_FOLDER_ID=<SELECTED_DRIVE_FOLDER_ID>
 ```
 
 - `ALLOWED_ORIGINS`, `create-system-user` ve `update-system-user` fonksiyonlarının tarayıcı origin kontrolünde kullanılır. Production'da yerel erişim gerekmiyorsa `http://localhost:5000` değerini kaldırın.
@@ -67,6 +71,9 @@ OPENAI_MODEL=gpt-5.6-luna
 - `OPENAI_API_KEY`, yalnız `ai-advisor` Supabase Edge Function tarafından kullanılan server-side secret'tır. Vercel frontend/build ortamına, `VITE_OPENAI_*` veya başka bir `VITE_*` değişkenine, yerel `.env` dosyalarına ya da GitHub'a eklenemez.
 - `AI_PROVIDER` yalnız `openai` değerini kabul eder. `OPENAI_MODEL` sunucu tarafından seçilir; kullanıcı arayüzünde model seçimi veya API anahtarı alanı yoktur.
 - `SUPABASE_URL` ve `SUPABASE_SERVICE_ROLE_KEY`, Supabase tarafından hosted Edge Functions ortamına sağlanan yerleşik secret'lardır; `create-system-user` ve `update-system-user` bunları kullanır. Değerlerini frontend'e taşımayın.
+- `GOOGLE_DRIVE_*` değerleri yalnız `student-documents` Edge Function secrets içinde saklanır. Kişisel Gmail için OAuth istemcisi ve `access_type=offline` ile alınmış refresh token kullanılır. `drive.file` kapsamıyla mevcut kök klasör Google Picker üzerinden aynı uygulamaya yetkilendirilmelidir; yalnız klasör kimliğini girmek erişim sağlamaz. Yetkilendirme/callback ve Picker kurulumu ayrıca tamamlanmalıdır; yardımcı kod değişikliği tek başına bir OAuth bağlantısı oluşturmaz.
+- External + Testing durumunda Drive refresh token'ı 7 gün sonra sona erer. Kalıcı kullanımdan önce yayın durumu ve Google doğrulama gereksinimleri değerlendirilmelidir. Token iptal edilirse yeniden bağlantı gerekir.
+- Mevcut Workspace kurulumları için `GOOGLE_DRIVE_CLIENT_EMAIL`, `GOOGLE_DRIVE_PRIVATE_KEY` ve gerektiğinde `GOOGLE_DRIVE_IMPERSONATED_USER` desteği korunur. Bu yöntem yalnız OAuth değişkenlerinin hiçbiri yoksa seçilir; eksik OAuth yapılandırması farklı bir hesaba otomatik geçmez. Servis hesaplarının kişisel depolama kotası yoktur; gerçek Shared Drive veya yetkilendirilmiş Workspace kullanıcısı gerekir.
 
 Secret komutlarına gerçek değerleri yalnız yerel, güvenli terminal oturumunda verin. Komutları gerçek değerlerle shell history, CI logu veya dokümana kaydetmeyin.
 

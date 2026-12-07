@@ -23,6 +23,7 @@ export type UserRole = (typeof CANONICAL_USER_ROLES)[number];
 
 export type AuthenticatedActor = {
   id: string;
+  full_name: string;
   role: UserRole;
   branch_id: string | null;
   status: 'active';
@@ -98,7 +99,7 @@ export async function authorizeAuthenticatedActor(
 
   const { data: profile, error: profileError } = await admin
     .from('system_users')
-    .select('id, role, branch_id, status')
+    .select('id, full_name, role, branch_id, status')
     .eq('id', data.user.id)
     .maybeSingle();
 
@@ -137,6 +138,7 @@ export async function authorizeAuthenticatedActor(
 
   return {
     id: profile.id,
+    full_name: profile.full_name,
     role,
     branch_id: profile.branch_id,
     status: 'active',

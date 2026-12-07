@@ -314,18 +314,18 @@ const Dashboard: React.FC<{
       variants={containerVariants}
       initial="hidden"
       animate="visible"
-      className="space-y-8 pb-10"
+      className="w-full min-w-0 space-y-5 pb-8 sm:space-y-6 sm:pb-10 lg:space-y-8"
     >
-      <motion.div variants={itemVariants} className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 p-8 md:p-10">
+      <motion.div variants={itemVariants} className="relative w-full overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 p-5 sm:rounded-3xl sm:p-8 md:p-10">
         <div className="absolute inset-0 overflow-hidden">
           <div className="absolute -top-24 -right-24 w-96 h-96 bg-teal-500/20 rounded-full blur-3xl" />
           <div className="absolute -bottom-32 -left-32 w-80 h-80 bg-sky-600/15 rounded-full blur-3xl" />
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 bg-emerald-500/10 rounded-full blur-3xl" />
         </div>
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-end md:justify-between gap-6">
+        <div className="relative z-10 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between sm:gap-6">
           <div>
-            <h1 className="text-3xl md:text-4xl font-extrabold text-white tracking-tight">
+            <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl md:text-4xl">
               Dashboard
             </h1>
           </div>
@@ -339,7 +339,7 @@ const Dashboard: React.FC<{
         </div>
       </motion.div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 max-w-5xl">
+      <div className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3 sm:gap-4">
         {stageCards.map((card) => (
           <motion.div
             key={card.title}
@@ -377,7 +377,7 @@ const Dashboard: React.FC<{
         ))}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch">
+      <div className="grid w-full min-w-0 grid-cols-1 items-stretch gap-4 lg:grid-cols-2 lg:gap-6">
         <motion.div
           variants={scaleIn}
           role="button"
@@ -385,13 +385,13 @@ const Dashboard: React.FC<{
           aria-label="Takvim sayfasini ac"
           onClick={() => handleCardNavigation('calendar')}
           onKeyDown={(event) => handleCardKeyDown(event, 'calendar')}
-          className="order-3 flex min-h-[280px] max-h-[400px] cursor-pointer flex-col overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm transition-shadow duration-300 hover:shadow-xl hover:shadow-teal-500/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 xl:col-span-2"
+          className="order-3 flex min-h-[280px] max-h-[400px] min-w-0 cursor-pointer flex-col overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm transition-shadow duration-300 hover:shadow-xl hover:shadow-teal-500/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 lg:col-span-2"
         >
-          <div className="flex items-center justify-between p-6 pb-3">
+          <div className="flex flex-col gap-3 p-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:p-6 sm:pb-3">
             <div>
                 <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Takvim</h3>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex w-full items-center gap-2 sm:w-auto">
               <button
                 type="button"
                 onClick={(event) => {
@@ -403,7 +403,7 @@ const Dashboard: React.FC<{
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <div className="px-3 py-2 rounded-xl bg-sky-50 text-sky-700 text-xs font-bold uppercase tracking-wider">
+              <div className="min-w-0 flex-1 truncate rounded-xl bg-sky-50 px-3 py-2 text-center text-xs font-bold uppercase tracking-wider text-sky-700 sm:flex-none">
                 {formatDisplayDate(selectedTimelineDate)}
               </div>
               <button
@@ -420,13 +420,13 @@ const Dashboard: React.FC<{
             </div>
           </div>
 
-          <div className="flex-1 px-6 pb-6 space-y-3 overflow-y-auto">
+          <div className="flex-1 space-y-3 overflow-y-auto px-4 pb-4 sm:px-6 sm:pb-6">
             {selectedDayData.dayEvents.map((event) => {
               const typeInfo = EVENT_TYPES.find((type) => type.id === event.type);
               return (
                 <div key={event.id} className="rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3">
                   <div className="flex items-start gap-4">
-                    <div className="w-20 shrink-0 text-sm font-bold text-slate-700">
+                    <div className="w-14 shrink-0 text-xs font-bold text-slate-700 sm:w-20 sm:text-sm">
                       {formatEventTime(event.startTime)}
                     </div>
                     <div className="w-px self-stretch bg-slate-200" />
@@ -479,7 +479,7 @@ const Dashboard: React.FC<{
           aria-label="Statistics sayfasini ac"
           onClick={() => handleCardNavigation('statistics')}
           onKeyDown={(event) => handleCardKeyDown(event, 'statistics')}
-          className="order-2 relative flex h-full min-h-[360px] flex-col overflow-hidden rounded-2xl border border-blue-200 bg-gradient-to-br from-white via-blue-100/80 to-blue-200/80 shadow-sm cursor-pointer transition-shadow duration-300 hover:shadow-xl hover:shadow-blue-500/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+          className="order-2 relative flex h-full min-h-[360px] min-w-0 flex-col overflow-hidden rounded-2xl border border-blue-200 bg-gradient-to-br from-white via-blue-100/80 to-blue-200/80 shadow-sm cursor-pointer transition-shadow duration-300 hover:shadow-xl hover:shadow-blue-500/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
         >
           <div className="pointer-events-none absolute -right-16 -top-16 h-52 w-52 rounded-full bg-blue-400/35 blur-3xl" />
           <div className="relative flex items-center p-6 pb-2">
@@ -531,7 +531,7 @@ const Dashboard: React.FC<{
             )}
           </div>
         </motion.div>
-      <motion.div variants={itemVariants} className="order-1 relative flex min-h-[360px] flex-col overflow-hidden rounded-3xl border border-teal-100 bg-gradient-to-br from-white via-teal-50/60 to-cyan-50 p-6 shadow-sm xl:aspect-square">
+      <motion.div variants={itemVariants} className="order-1 relative flex min-h-[360px] min-w-0 flex-col overflow-hidden rounded-2xl border border-teal-100 bg-gradient-to-br from-white via-teal-50/60 to-cyan-50 p-4 shadow-sm sm:rounded-3xl sm:p-6">
         <div className="absolute -right-16 -top-16 h-52 w-52 rounded-full bg-teal-200/30 blur-3xl" />
         <div className="relative flex h-full flex-col">
           <div>

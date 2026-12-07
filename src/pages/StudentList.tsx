@@ -4,16 +4,17 @@ import ReactDOM from 'react-dom';
 import { motion } from 'framer-motion';
 import { studentService } from '../services/studentService';
 import { studentDocumentService } from '../services/studentDocumentService';
+import { studentAssignmentService, type StudentAssignmentOptions } from '../services/studentAssignmentService';
 import { documentTypeService, type DocumentTypeDefinition } from '../services/documentTypeService';
 import { systemService } from '../services/systemService';
 import { interestedProgramService } from '../services/interestedProgramService';
 import { mainDegreeService } from '../services/mainDegreeService';
 import { countryService } from '../services/countryService';
-import { mainCategoryService } from '../services/mainCategoryService';
 import { SchoolNameRecord, schoolNameService } from '../services/schoolNameService';
-import { Student, PipelineStage, AnalysisReport, ExamDetails, MainCategoryData, MainDegreeData, StudentDocument } from '../types';
+import { Student, PipelineStage, AnalysisReport, ExamDetails, StudentDocument, UserRole } from '../types';
+import { useAuth } from '../auth/AuthContext';
 import {
-    Search, Plus, Filter, ChevronRight, X, ChevronDown, ChevronUp,
+    Search, Plus, Filter, ChevronRight, X, ChevronDown, ChevronUp, Building2,
     User, Phone, Mail, Calendar, School, Users, Globe, FileCheck,
     ClipboardList, Save, CheckCircle, AlertCircle, Trash2, Sparkles,
     GraduationCap, BookOpen, Coins, Activity, BrainCircuit, Flag,
@@ -28,6 +29,11 @@ import { getPublicStorageUrl } from '../services/supabaseClient';
 
 const UNIC_LOGO_URL = getPublicStorageUrl('Unic_Main', 'UNIC The Uni Counsllor Logo.png');
 const PARENT_RELATIONSHIP_OPTIONS = ['Anne', 'Baba', 'Vasi', 'Kardeş', 'Akraba', 'Diğer'];
+const IELTS_UKVI_PREPARATION_NOTE = 'İngiltere Üniversite başvuruları için IELTS UKVI sınavına girmelisin';
+const TURKISH_MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const ADMIN_ASSIGNMENT_ROLES = new Set([UserRole.SUPER_ADMIN, UserRole.ADMIN]);
+const PRIMARY_ASSIGNMENT_ROLES = new Set([UserRole.BRANCH_MANAGER, UserRole.CONSULTANT]);
+const REPRESENTATIVE_ASSIGNMENT_ROLES = new Set([UserRole.REPRESENTATIVE, UserRole.STUDENT_REPRESENTATIVE]);
 
 const createInitialStudentFormData = (): Partial<Student> => ({
     firstName: '',
@@ -54,7 +60,7 @@ const createInitialStudentFormData = (): Partial<Student> => ({
 });
 
 interface StudentListProps {
-    onSelectStudent: (student: Student) => void;
+    onSelectStudent: (student: Student, options?: { openDetailedAnalysis?: boolean }) => void;
     initialStageFilter?: string | null;
     isSidebarCollapsed?: boolean;
 }
@@ -79,6 +85,7 @@ const getLanguageLevelColor = (level?: string) => {
 };
 
 const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStageFilter, isSidebarCollapsed }) => {
+    const { currentUser } = useAuth();
     const PHONE_ERROR_MESSAGE = 'Telefon numarası 0’dan sonra 10 haneli olmalıdır.';
     const EMAIL_ERROR_MESSAGE = 'Lütfen geçerli bir e-posta adresi girin.';
 
@@ -226,16 +233,13 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
     const [calculatedAge, setCalculatedAge] = useState<string>('');
     const [duplicateWarning, setDuplicateWarning] = useState<string>('');
     const [isCheckingDuplicate, setIsCheckingDuplicate] = useState(false);
-    const [formErrors, setFormErrors] = useState<{ email?: string; phone?: string; parentPhone?: string; parent2Phone?: string; targetPrograms?: string }>({});
+    const [formErrors, setFormErrors] = useState<{ email?: string; phone?: string; parentPhone?: string; parent2Phone?: string; targetPrograms?: string; assignment?: string }>({});
     const [emailMarkedUnavailable, setEmailMarkedUnavailable] = useState(false);
     const [phoneMarkedUnavailable, setPhoneMarkedUnavailable] = useState(false);
 
     // Dynamic Options
     const [allPrograms, setAllPrograms] = useState<string[]>([]);
     const [allMainDegrees, setAllMainDegrees] = useState<string[]>([]);
-    const [allMainDegreesObjects, setAllMainDegreesObjects] = useState<MainDegreeData[]>([]);
-    const [allMainCategories, setAllMainCategories] = useState<MainCategoryData[]>([]);
-    const [allJunctions, setAllJunctions] = useState<Array<{program_id: string, category_id: string}>>([]);
     const [allCountries, setAllCountries] = useState<string[]>([]);
     const [turkeyHighSchools, setTurkeyHighSchools] = useState<SchoolNameRecord[]>([]);
     const [turkeyUniversities, setTurkeyUniversities] = useState<SchoolNameRecord[]>([]);
@@ -264,6 +268,22 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
 
     // Form State for New Student
     const [formData, setFormData] = useState<Partial<Student>>(createInitialStudentFormData);
+    const [assignmentOptions, setAssignmentOptions] = useState<StudentAssignmentOptions>({ branches: [], users: [] });
+    const [newStudentBranchId, setNewStudentBranchId] = useState('');
+    const [newStudentPrimaryId, setNewStudentPrimaryId] = useState('');
+    const [newStudentRepresentativeId, setNewStudentRepresentativeId] = useState('');
+    const [isLoadingAssignmentOptions, setIsLoadingAssignmentOptions] = useState(false);
+
+    const resetNewStudentAssignment = () => {
+        const defaultPrimaryId = currentUser && PRIMARY_ASSIGNMENT_ROLES.has(currentUser.role)
+            ? currentUser.id
+            : currentUser && REPRESENTATIVE_ASSIGNMENT_ROLES.has(currentUser.role)
+                ? currentUser.parent_user_id || ''
+                : '';
+        setNewStudentBranchId(currentUser && ADMIN_ASSIGNMENT_ROLES.has(currentUser.role) ? '' : currentUser?.branch_id || '');
+        setNewStudentPrimaryId(defaultPrimaryId);
+        setNewStudentRepresentativeId(currentUser && REPRESENTATIVE_ASSIGNMENT_ROLES.has(currentUser.role) ? currentUser.id : '');
+    };
 
     const resetNewStudentForm = () => {
         setFormData(createInitialStudentFormData());
@@ -274,25 +294,24 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         setFormErrors({});
         setEmailMarkedUnavailable(false);
         setPhoneMarkedUnavailable(false);
+        resetNewStudentAssignment();
     };
 
     const openNewStudentModal = () => {
         resetNewStudentForm();
         setIsModalOpen(true);
+        setIsLoadingAssignmentOptions(true);
+        const branchScope = currentUser && !ADMIN_ASSIGNMENT_ROLES.has(currentUser.role)
+            ? currentUser.branch_id || null
+            : undefined;
+        void studentAssignmentService.getOptions(branchScope).then(setAssignmentOptions).catch(error => {
+            alert(error instanceof Error ? error.message : 'Atama seçenekleri yüklenemedi.');
+        }).finally(() => setIsLoadingAssignmentOptions(false));
     };
 
     const closeNewStudentModal = () => {
         setIsModalOpen(false);
         resetNewStudentForm();
-    };
-
-    const formatReminderDate = (date?: string) => {
-        if (!date) return '-';
-
-        const parsedDate = new Date(date);
-        if (Number.isNaN(parsedDate.getTime())) return date;
-
-        return parsedDate.toLocaleDateString('tr-TR');
     };
 
     const normalizeSearchValue = (value?: string | null) => (value || '').trim().toLocaleLowerCase('tr-TR');
@@ -441,21 +460,23 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
             .then(definitions => setDocumentTypes(definitions.filter(definition => definition.isActive)))
             .catch(error => console.error('Evrak türleri yüklenemedi.', error));
 
+        const assignmentBranchScope = currentUser && !ADMIN_ASSIGNMENT_ROLES.has(currentUser.role)
+            ? currentUser.branch_id || null
+            : undefined;
+        void studentAssignmentService.getOptions(assignmentBranchScope)
+            .then(setAssignmentOptions)
+            .catch(error => console.error('CRM atama bilgileri yüklenemedi.', error));
+
         try {
-            const [programs, mainDegs, categories, junctions, countries, turkeyHighSchoolData, turkeyUniversityData] = await Promise.all([
+            const [programs, mainDegs, countries, turkeyHighSchoolData, turkeyUniversityData] = await Promise.all([
                 interestedProgramService.getAll(),
                 mainDegreeService.getAll(),
-                mainCategoryService.getAll(),
-                mainCategoryService.getJunctions(),
                 countryService.getAll(),
                 schoolNameService.getAll('high_school'),
                 schoolNameService.getAll('university'),
             ]);
             setAllPrograms(getUniqueProgramNames(programs));
-            setAllMainDegreesObjects(mainDegs);
             setAllMainDegrees(mainDegs.map(d => d.name));
-            setAllMainCategories(categories);
-            setAllJunctions(junctions);
             setAllCountries(countries.map(c => c.name));
             setTurkeyHighSchools(turkeyHighSchoolData);
             setTurkeyUniversities(turkeyUniversityData);
@@ -724,20 +745,24 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         const targetProgramsError = !formData.targetPrograms || formData.targetPrograms.length === 0
             ? 'En az bir program seçmelisiniz.'
             : '';
+        const assignmentError = !newStudentBranchId || !newStudentPrimaryId
+            ? 'Şube ve Danışman seçimi zorunludur.'
+            : '';
 
         setFormErrors({
             email: emailError || undefined,
             phone: phoneError || undefined,
             parentPhone: parentPhoneError || undefined,
             parent2Phone: parent2PhoneError || undefined,
-            targetPrograms: targetProgramsError || undefined
+            targetPrograms: targetProgramsError || undefined,
+            assignment: assignmentError || undefined
         });
 
         if (parentPhoneError || parent2PhoneError) {
             alert(parentPhoneError || parent2PhoneError);
         }
 
-        return !emailError && !phoneError && !parentPhoneError && !parent2PhoneError && !targetProgramsError;
+        return !emailError && !phoneError && !parentPhoneError && !parent2PhoneError && !targetProgramsError && !assignmentError;
     };
 
     const checkDuplicateContact = async () => {
@@ -812,6 +837,9 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                 targetCountries: [],
                 interests: [],
                 budget: 0,
+                branchId: newStudentBranchId,
+                assignedUserId: newStudentPrimaryId,
+                representativeUserId: newStudentRepresentativeId || undefined,
                 analysis: {
                     language: {},
                     academic: { exams: {} },
@@ -827,18 +855,13 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
             resetNewStudentForm();
 
             if (goToAnalysis) {
-                // Open analysis modal for the newly created student
-                // We need a small delay or use the direct object
-                setTimeout(() => {
-                    const dummyEvent = { stopPropagation: () => { } } as any;
-                    openAnalysisModal(createdStudent, dummyEvent);
-                }, 100);
+                onSelectStudent(createdStudent, { openDetailedAnalysis: true });
             }
 
         } catch (error: any) {
             const msg = error?.message || JSON.stringify(error);
             console.error("Error creating student:", msg);
-            alert(`Failed to create student. Error: ${msg}`);
+            alert(`Öğrenci kaydedilemedi: ${msg}`);
         }
     };
 
@@ -846,22 +869,6 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         e.stopPropagation();
         
         let prefs = { ...(student.analysis?.preferences || {}) };
-
-        // Auto-detect category if missing (for legacy data)
-        if (prefs.program1 && !prefs.program1Category) {
-            const program = allMainDegreesObjects.find(d => d.name === prefs.program1);
-            if (program) {
-                const junction = allJunctions.find(j => j.program_id === program.id);
-                if (junction) prefs.program1Category = junction.category_id;
-            }
-        }
-        if (prefs.program2 && !prefs.program2Category) {
-            const program = allMainDegreesObjects.find(d => d.name === prefs.program2);
-            if (program) {
-                const junction = allJunctions.find(j => j.program_id === program.id);
-                if (junction) prefs.program2Category = junction.category_id;
-            }
-        }
 
         const hasLegacyUndecidedPreference = prefs.program1Category === 'kararsiz'
             || prefs.program2Category === 'kararsiz'
@@ -875,6 +882,8 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
             if (prefs.program1 === 'Bölüm konusunda kesin kararlı değilim') prefs.program1 = '';
             if (prefs.program2 === 'Bölüm konusunda kesin kararlı değilim') prefs.program2 = '';
         }
+        delete prefs.program1Category;
+        delete prefs.program2Category;
         if (!prefs.departmentDecisionStatus && prefs.isUndecidedAboutDepartment) {
             prefs.departmentDecisionStatus = 'undecided';
         }
@@ -943,9 +952,9 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         setAnalysisForm(previous => ({ ...previous, documents }));
     };
 
-    const uploadAnalysisDocument = async (documentTypeId: string, file: File) => {
+    const uploadAnalysisDocument = async (documentTypeId: string, file: File, note?: string) => {
         if (!selectedStudentForAnalysis) return;
-        await studentDocumentService.upload(selectedStudentForAnalysis.id, documentTypeId, file);
+        await studentDocumentService.upload(selectedStudentForAnalysis.id, documentTypeId, file, note);
         await refreshAnalysisDocuments();
     };
 
@@ -955,9 +964,9 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         window.open(url, '_blank', 'noopener,noreferrer');
     };
 
-    const archiveAnalysisDocument = async (document: StudentDocument) => {
-        if (!window.confirm(`${document.originalName || document.type} arşivlensin mi?`)) return;
-        await studentDocumentService.archive(document.id);
+    const deleteAnalysisDocument = async (document: StudentDocument) => {
+        if (!window.confirm(`${document.originalName || document.type} kalıcı olarak silinsin mi? Dosya sistemden ve Google Drive'dan kaldırılacaktır.`)) return;
+        await studentDocumentService.permanentlyDelete(document.id);
         await refreshAnalysisDocuments();
     };
 
@@ -1054,7 +1063,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
 
     const updateAnalysisField = (section: keyof AnalysisReport, field: string, value: any) => {
         // Only format text fields, exclude IDs and technical selections
-        const technicalFields = ['program1Category', 'program2Category', 'range', 'educationStatus', 'languageStatus', 'examStatus', 'examType', 'examType2', 'examType3'];
+        const technicalFields = ['program1Category', 'program2Category', 'program1', 'program2', 'range', 'educationStatus', 'languageStatus', 'examStatus', 'examType', 'examType2', 'examType3'];
         const formattedValue = (typeof value === 'string' && !technicalFields.includes(field)) ? formatTitleCase(value) : value;
         setAnalysisForm(prev => ({
             ...prev,
@@ -1108,10 +1117,42 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                 isPreparingForExam,
                 targetExam: undefined,
                 examDate: undefined,
+                recommendedLatestExamMonth: undefined,
                 hasRegisteredForExam: undefined,
                 examRegistrationDate: undefined,
                 preparationNotes: undefined,
                 wantsTutoring: undefined,
+            }
+        }));
+    };
+
+    const newStudentPrimaryUsers = assignmentOptions.users.filter(user => (
+        user.branchId === newStudentBranchId && PRIMARY_ASSIGNMENT_ROLES.has(user.role)
+    ));
+    const newStudentRepresentatives = assignmentOptions.users.filter(user => (
+        user.branchId === newStudentBranchId
+        && REPRESENTATIVE_ASSIGNMENT_ROLES.has(user.role)
+    ));
+    const showCrmAssignmentColumn = !!currentUser && [
+        UserRole.SUPER_ADMIN,
+        UserRole.ADMIN,
+        UserRole.BRANCH_MANAGER,
+        UserRole.CONSULTANT,
+    ].includes(currentUser.role);
+    const showCrmBranchName = !!currentUser && ADMIN_ASSIGNMENT_ROLES.has(currentUser.role);
+    const showCrmAdvisorName = !!currentUser && [UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.BRANCH_MANAGER].includes(currentUser.role);
+    const assignmentBranchName = (branchId?: string) => assignmentOptions.branches.find(branch => branch.id === branchId)?.name || '-';
+    const assignmentUserName = (userId?: string) => assignmentOptions.users.find(user => user.id === userId)?.fullName || '-';
+
+    const updateTargetExam = (targetExam: string) => {
+        setAnalysisForm(prev => ({
+            ...prev,
+            language: {
+                ...prev.language,
+                targetExam,
+                preparationNotes: targetExam === 'IELTS UKVI'
+                    ? IELTS_UKVI_PREPARATION_NOTE
+                    : prev.language.preparationNotes,
             }
         }));
     };
@@ -1324,18 +1365,30 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                         <div className="grid grid-cols-2 gap-4">
                             <div>
                                 <label className="block text-sm text-slate-600 mb-1">Hedeflenen Sınav</label>
-                                <select 
-                                    value={analysisForm.language.targetExam || ''}
-                                    onChange={(e) => updateAnalysisField('language', 'targetExam', e.target.value)}
-                                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm"
-                                >
-                                    <option value="">Seçiniz</option>
-                                    <option value="IELTS">IELTS</option>
-                                    <option value="TOEFL">TOEFL</option>
-                                    <option value="Diğer">Diğer</option>
-                                </select>
-                            </div>
-                            <div className="col-span-2">
+                                 <select 
+                                     value={analysisForm.language.targetExam || ''}
+                                     onChange={(e) => updateTargetExam(e.target.value)}
+                                     className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm"
+                                 >
+                                     <option value="">Seçiniz</option>
+                                     <option value="IELTS">IELTS</option>
+                                     <option value="IELTS UKVI">IELTS UKVI</option>
+                                     <option value="TOEFL">TOEFL</option>
+                                     <option value="Diğer">Diğer</option>
+                                 </select>
+                             </div>
+                             <div>
+                                 <label className="block text-sm text-slate-600 mb-1">Tavsiye Edilen En Geç Sınav Tarihi</label>
+                                 <select
+                                     value={analysisForm.language.recommendedLatestExamMonth || ''}
+                                     onChange={(e) => updateAnalysisField('language', 'recommendedLatestExamMonth', e.target.value)}
+                                     className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm"
+                                 >
+                                     <option value="">Ay seçiniz</option>
+                                     {TURKISH_MONTHS.map(month => <option key={month} value={month}>{month}</option>)}
+                                 </select>
+                             </div>
+                             <div className="col-span-2">
                                 <label className="block text-sm text-slate-600 mb-1">Hazırlık Notları</label>
                                 <textarea 
                                     value={analysisForm.language.preparationNotes || ''}
@@ -1789,52 +1842,25 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
 
             <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                 <h4 className="text-sm font-semibold text-slate-700 mb-4">Bölüm Tercihleri</h4>
-                <div className="space-y-6">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     {/* Choice 1 */}
-                    <div className="p-4 bg-slate-50/50 rounded-xl border border-slate-100 flex flex-col md:flex-row gap-4">
-                        <div className="flex-1">
-                            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">1. Ana Bölüm</label>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
+                        <div>
+                            <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-400">1. Tercih</label>
                             <select
-                                value={analysisForm.preferences.program1Category || ''}
-                                onChange={(e) => {
-                                    updateAnalysisField('preferences', 'program1Category', e.target.value);
-                                    updateAnalysisField('preferences', 'program1', '');
-                                    updateAnalysisField('preferences', 'program1Note', '');
-                                }}
-                                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm font-medium"
-                            >
-                                <option value="">Önce Ana Bölüm Seçiniz</option>
-                                {allMainCategories.map(cat => (
-                                    <option key={cat.id} value={cat.id}>{cat.name}</option>
-                                ))}
-                            </select>
-                        </div>
-                        <div className="flex-1">
-                            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">1. Alt Bölüm</label>
-                            <select
-                                disabled={!analysisForm.preferences.program1Category || analysisForm.preferences.program1Category === 'kararsiz'}
                                 value={analysisForm.preferences.program1 || ''}
                                 onChange={(e) => {
                                     updateAnalysisField('preferences', 'program1', e.target.value);
                                     if (!e.target.value) updateAnalysisField('preferences', 'program1Note', '');
                                 }}
-                                className={`w-full px-3 py-2.5 rounded-lg border text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all ${
-                                    (!analysisForm.preferences.program1Category || analysisForm.preferences.program1Category === 'kararsiz')
-                                    ? 'bg-slate-100 border-slate-200 text-slate-400'
-                                    : 'bg-white border-slate-300 focus:border-indigo-500'
-                                }`}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                             >
-                                <option value="">Alt Bölüm Seçiniz</option>
-                                {allMainDegreesObjects
-                                    .filter(deg => allJunctions.some(j => j.program_id === deg.id && j.category_id === analysisForm.preferences.program1Category))
-                                    .map(deg => (
-                                        <option key={deg.id} value={deg.name}>{deg.name}</option>
-                                    ))
-                                }
+                                <option value="">Seçiniz</option>
+                                {allMainDegrees.map(degree => <option key={degree} value={degree}>{degree}</option>)}
                             </select>
                         </div>
-                        <div className="flex-1">
-                            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">1. Tercih Ek Not</label>
+                        <div className="mt-3">
+                            <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-400">1. Tercih Ek Not</label>
                             <textarea
                                 value={analysisForm.preferences.program1Note || ''}
                                 onChange={(e) => updateAnalysisField('preferences', 'program1Note', e.target.value)}
@@ -1847,50 +1873,23 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                     </div>
 
                     {/* Choice 2 */}
-                    <div className="p-4 bg-slate-50/50 rounded-xl border border-slate-100 flex flex-col md:flex-row gap-4">
-                        <div className="flex-1">
-                            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">2. Ana Bölüm</label>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
+                        <div>
+                            <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-400">2. Tercih</label>
                             <select
-                                value={analysisForm.preferences.program2Category || ''}
-                                onChange={(e) => {
-                                    updateAnalysisField('preferences', 'program2Category', e.target.value);
-                                    updateAnalysisField('preferences', 'program2', '');
-                                    updateAnalysisField('preferences', 'program2Note', '');
-                                }}
-                                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 text-sm font-medium"
-                            >
-                                <option value="">Önce Ana Bölüm Seçiniz</option>
-                                {allMainCategories.map(cat => (
-                                    <option key={cat.id} value={cat.id}>{cat.name}</option>
-                                ))}
-                            </select>
-                        </div>
-                        <div className="flex-1">
-                            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">2. Alt Bölüm</label>
-                            <select
-                                disabled={!analysisForm.preferences.program2Category || analysisForm.preferences.program2Category === 'kararsiz'}
                                 value={analysisForm.preferences.program2 || ''}
                                 onChange={(e) => {
                                     updateAnalysisField('preferences', 'program2', e.target.value);
                                     if (!e.target.value) updateAnalysisField('preferences', 'program2Note', '');
                                 }}
-                                className={`w-full px-3 py-2.5 rounded-lg border text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all ${
-                                    (!analysisForm.preferences.program2Category || analysisForm.preferences.program2Category === 'kararsiz')
-                                    ? 'bg-slate-100 border-slate-200 text-slate-400'
-                                    : 'bg-white border-slate-300 focus:border-indigo-500'
-                                }`}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                             >
-                                <option value="">Alt Bölüm Seçiniz</option>
-                                {allMainDegreesObjects
-                                    .filter(deg => allJunctions.some(j => j.program_id === deg.id && j.category_id === analysisForm.preferences.program2Category))
-                                    .map(deg => (
-                                        <option key={deg.id} value={deg.name}>{deg.name}</option>
-                                    ))
-                                }
+                                <option value="">Seçiniz</option>
+                                {allMainDegrees.map(degree => <option key={degree} value={degree}>{degree}</option>)}
                             </select>
                         </div>
-                        <div className="flex-1">
-                            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">2. Tercih Ek Not</label>
+                        <div className="mt-3">
+                            <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-400">2. Tercih Ek Not</label>
                             <textarea
                                 value={analysisForm.preferences.program2Note || ''}
                                 onChange={(e) => updateAnalysisField('preferences', 'program2Note', e.target.value)}
@@ -2303,11 +2302,11 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                     label={definition.name}
                     description={definition.note}
                     required={definition.isRequired}
-                    multiple={definition.allowMultiple}
                     documents={analysisForm.documents || []}
-                    onUpload={(file) => uploadAnalysisDocument(definition.id, file)}
+                    onUpload={(file, note) => uploadAnalysisDocument(definition.id, file, note)}
                     onView={viewAnalysisDocument}
-                    onArchive={archiveAnalysisDocument}
+                    canDelete={!!currentUser && [UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.BRANCH_MANAGER, UserRole.CONSULTANT].includes(currentUser.role)}
+                    onDelete={deleteAnalysisDocument}
                     onCreateShare={createAnalysisDocumentShare}
                     onRevokeShare={revokeAnalysisDocumentShare}
                 />
@@ -2477,11 +2476,12 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                 <table className="w-full text-left">
                     <thead>
                         <tr className="text-slate-500 border-b border-slate-200 bg-slate-50/50">
-                            <th className="py-4 pl-6 font-semibold text-xs uppercase tracking-wider w-[25%]">Öğrenci Adı</th>
-                            <th className="py-4 font-semibold text-xs uppercase tracking-wider w-[20%]">Programlar</th>
-                            <th className="py-4 font-semibold text-xs uppercase tracking-wider w-[25%]">Tercihler</th>
-                            <th className="py-4 font-semibold text-xs uppercase tracking-wider w-[20%]">Reminder Date</th>
-                            <th className="py-4 pr-6 font-semibold text-xs uppercase tracking-wider text-right w-[10%]">İşlemler</th>
+                            <th className="w-[20%] py-4 pl-6 text-xs font-semibold uppercase tracking-wider">Öğrenci Adı</th>
+                            <th className="w-[13%] py-4 text-xs font-semibold uppercase tracking-wider">Programlar</th>
+                            <th className="w-[23%] py-4 text-xs font-semibold uppercase tracking-wider">Tercihler</th>
+                            {showCrmAssignmentColumn && <th className="w-[24%] py-4 text-xs font-semibold uppercase tracking-wider">Şube</th>}
+                            <th className="w-[14%] py-4 text-xs font-semibold uppercase tracking-wider">Reminder Date</th>
+                            <th className="w-[6%] py-4 pr-6 text-right text-xs font-semibold uppercase tracking-wider">İşlemler</th>
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2569,9 +2569,9 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
 
                                                 {/* Programs */}
                                                 {(student.interests?.length > 0 || student.analysis?.preferences?.program1) && (
-                                                    <div className="text-xs text-slate-600 font-medium">
-                                                        {student.analysis?.preferences?.program1 || student.interests[0]}
-                                                        {student.analysis?.preferences?.program2 && <span className="text-slate-400">, {student.analysis.preferences.program2}</span>}
+                                                    <div className="space-y-1 text-xs font-medium text-slate-600">
+                                                        <div>{student.analysis?.preferences?.program1 || student.interests[0]}</div>
+                                                        {student.analysis?.preferences?.program2 && <div className="text-slate-400">{student.analysis.preferences.program2}</div>}
                                                     </div>
                                                 )}
 
@@ -2579,7 +2579,29 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                                                     <span className="text-xs text-slate-400 italic">Henüz tercih girilmedi</span>
                                                 )}
                                             </div>
-                                        </td>
+                                         </td>
+                                        {showCrmAssignmentColumn && (
+                                            <td className="py-4 pr-4">
+                                                <div className="flex flex-col gap-1.5 text-xs text-slate-600">
+                                                    {showCrmBranchName && (
+                                                        <span className="flex items-center gap-1.5 font-semibold text-slate-700">
+                                                            <Building2 className="h-3.5 w-3.5 text-indigo-500" />
+                                                            {assignmentBranchName(student.branchId)}
+                                                        </span>
+                                                    )}
+                                                    {showCrmAdvisorName && (
+                                                        <span className="flex items-center gap-1.5">
+                                                            <Users className="h-3.5 w-3.5 text-slate-400" />
+                                                            {assignmentUserName(student.assignedUserId)}
+                                                        </span>
+                                                    )}
+                                                    <span className="flex items-center gap-1.5">
+                                                        <User className="h-3.5 w-3.5 text-slate-400" />
+                                                        {assignmentUserName(student.representativeUserId)}
+                                                    </span>
+                                                </div>
+                                            </td>
+                                        )}
                                         {/* Education Column */}
                                         <td className="py-4">
                                             <div className="flex flex-col items-start gap-1.5">
@@ -2588,12 +2610,8 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                                                     value={student.reminderDate || ''}
                                                     onClick={(e) => e.stopPropagation()}
                                                     onChange={(e) => handleReminderDateUpdate(student, e.target.value)}
-                                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[13px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                                                    className={`rounded-lg border px-2.5 py-1.5 text-[13px] font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20 ${reminderMeta.isCritical ? 'border-rose-300 bg-rose-50 text-rose-600' : 'border-slate-300 bg-white text-slate-700'}`}
                                                 />
-                                                <div className="flex items-center gap-1.5 text-xs">
-                                                    <span className="text-slate-500">{formatReminderDate(student.reminderDate)}</span>
-                                                    {reminderMeta.isCritical && <AlertCircle className="w-3.5 h-3.5 text-rose-500" />}
-                                                </div>
                                             </div>
                                         </td>
                                         <td className="py-4 pr-6 text-right">
@@ -2758,6 +2776,67 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                                         )}
                                     </div>
                                 </div>
+                            </div>
+
+                            {/* Assignment Section */}
+                            <div className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-5">
+                                <h4 className="mb-4 flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-indigo-600">
+                                    <Users className="h-4 w-4" />
+                                    Öğrenci Ataması
+                                </h4>
+                                {isLoadingAssignmentOptions ? (
+                                    <div className="flex items-center gap-2 text-sm text-slate-500">
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                        Şube ve danışmanlar yükleniyor...
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                        <div>
+                                            <label className="mb-1.5 block text-sm font-medium text-slate-700">Şube</label>
+                                            <select
+                                                required
+                                                value={newStudentBranchId}
+                                                disabled={!currentUser || !ADMIN_ASSIGNMENT_ROLES.has(currentUser.role)}
+                                                onChange={event => {
+                                                    setNewStudentBranchId(event.target.value);
+                                                    setNewStudentPrimaryId('');
+                                                    setNewStudentRepresentativeId('');
+                                                    setFormErrors(previous => ({ ...previous, assignment: undefined }));
+                                                }}
+                                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:bg-slate-100 disabled:text-slate-600"
+                                            >
+                                                <option value="">Şube seçin</option>
+                                                {assignmentOptions.branches.map(branch => (
+                                                    <option key={branch.id} value={branch.id}>{branch.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="mb-1.5 block text-sm font-medium text-slate-700">Danışman</label>
+                                            <select
+                                                required
+                                                value={newStudentPrimaryId}
+                                                disabled={!newStudentBranchId || currentUser?.role === UserRole.CONSULTANT || REPRESENTATIVE_ASSIGNMENT_ROLES.has(currentUser?.role as UserRole)}
+                                                onChange={event => {
+                                                    setNewStudentPrimaryId(event.target.value);
+                                                    setFormErrors(previous => ({ ...previous, assignment: undefined }));
+                                                }}
+                                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:bg-slate-100 disabled:text-slate-600"
+                                            >
+                                                <option value="">Danışman seçin</option>
+                                                {newStudentPrimaryId && !newStudentPrimaryUsers.some(user => user.id === newStudentPrimaryId) && (
+                                                    <option value={newStudentPrimaryId}>Bağlı Danışman</option>
+                                                )}
+                                                {newStudentPrimaryUsers.map(user => (
+                                                    <option key={user.id} value={user.id}>{user.fullName}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        {formErrors.assignment && (
+                                            <p className="text-xs font-medium text-rose-600 md:col-span-2">{formErrors.assignment}</p>
+                                        )}
+                                    </div>
+                                )}
                             </div>
 
 
@@ -2961,14 +3040,6 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                                     className="px-5 py-2.5 rounded-xl text-slate-600 font-medium hover:bg-slate-100 transition-colors"
                                 >
                                     İptal
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={(e) => handleSubmit(e as any, true)}
-                                    className="px-5 py-2.5 rounded-xl border border-indigo-200 text-indigo-600 font-medium hover:bg-indigo-50 transition-all flex items-center gap-2"
-                                >
-                                    <ClipboardList className="w-4 h-4" />
-                                    Detaylı Analiz
                                 </button>
                                 <button
                                     type="submit"

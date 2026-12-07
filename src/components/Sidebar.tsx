@@ -35,6 +35,8 @@ interface SidebarProps {
   onLogout: () => void | Promise<void>;
   isCollapsed: boolean;
   onToggle: () => void;
+  isMobileOpen: boolean;
+  onMobileClose: () => void;
 }
 
 interface NavItem {
@@ -50,7 +52,9 @@ const Sidebar: React.FC<SidebarProps> = ({
   currentUser,
   onLogout,
   isCollapsed,
-  onToggle
+  onToggle,
+  isMobileOpen,
+  onMobileClose,
 }: SidebarProps) => {
   const getNavItems = (): NavItem[] => {
     const role = currentUser.role;
@@ -110,23 +114,45 @@ const Sidebar: React.FC<SidebarProps> = ({
   const navItems = getNavItems();
   const [expandedItems, setExpandedItems] = React.useState<string[]>(['visa', 'system']);
 
+  const activeMenuPage = ({
+    'student-detail': 'students',
+    'university-detail': 'settings',
+    'department-keyword-rules': 'settings',
+    statistics: 'dashboard',
+  } as Record<string, string>)[currentPage] || currentPage;
+
+  const isNavItemActive = (item: NavItem) => (
+    activeMenuPage === item.id
+    || !!item.subItems?.some(subItem => subItem.id === activeMenuPage)
+  );
+
   const toggleExpand = (id: string) => {
     setExpandedItems((prev) => prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]);
   };
 
   return (
-    <div className={`fixed left-0 top-0 z-50 flex h-screen flex-col bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white shadow-xl transition-all duration-300 ${isCollapsed ? 'w-20' : 'w-64'}`}>
-      <div className={`flex items-center border-b border-slate-800 p-4 transition-all duration-300 ${isCollapsed ? 'justify-center px-0' : 'justify-center'}`}>
+    <aside className={`fixed left-0 top-0 z-50 flex h-dvh w-72 flex-col bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white shadow-2xl transition-all duration-300 md:translate-x-0 ${isMobileOpen ? 'translate-x-0' : '-translate-x-full'} ${isCollapsed ? 'md:w-20' : 'md:w-64'}`}>
+      <div className={`flex items-center justify-center border-b border-slate-800 p-4 transition-all duration-300 ${isCollapsed ? 'md:px-0' : ''}`}>
         <img
           src={UNIC_DARK_LOGO_URL}
           alt="UNIC logo"
-          className={`${isCollapsed ? 'h-14 w-14' : 'h-28 w-auto max-w-[260px]'} shrink-0 rounded-2xl bg-transparent object-contain`}
+          className={`h-24 w-auto max-w-[240px] shrink-0 rounded-2xl bg-transparent object-contain ${isCollapsed ? 'md:h-14 md:w-14' : 'md:h-28 md:max-w-[220px]'}`}
         />
       </div>
 
       <button
+        type="button"
+        onClick={onMobileClose}
+        className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-lg text-2xl text-slate-300 transition-colors hover:bg-white/10 hover:text-white md:hidden"
+        aria-label="Menüyü kapat"
+      >
+        ×
+      </button>
+
+      <button
         onClick={onToggle}
-        className="absolute -right-3 top-20 z-50 flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg transition-colors hover:bg-indigo-500"
+        className="absolute -right-3 top-20 z-50 hidden h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg transition-colors hover:bg-indigo-500 md:flex"
+        aria-label={isCollapsed ? 'Menüyü genişlet' : 'Menüyü daralt'}
       >
         {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronRight className="h-4 w-4 rotate-180" />}
       </button>
@@ -135,8 +161,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         {navItems.map((item) => {
           const Icon = item.icon;
           const hasSubItems = item.subItems && item.subItems.length > 0;
-          const isActive = currentPage === item.id
-            || (hasSubItems && item.subItems!.some((subItem) => subItem.id === currentPage));
+          const isActive = isNavItemActive(item);
           const isExpanded = expandedItems.includes(item.id);
 
           return (
@@ -154,28 +179,30 @@ const Sidebar: React.FC<SidebarProps> = ({
                   }
                 }}
                 title={isCollapsed ? item.label : ''}
-                className={`w-full rounded-xl transition-all duration-200 ${isCollapsed ? 'justify-center p-3' : 'gap-3 px-4 py-3'} flex items-center ${isActive ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 ring-inset transition-all duration-200 ${isCollapsed ? 'md:justify-center md:gap-0 md:p-3' : ''} ${isActive ? 'bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-lg shadow-indigo-950/30 ring-1 ring-indigo-300/60' : 'text-slate-400 hover:bg-indigo-500/20 hover:text-white hover:ring-1 hover:ring-indigo-400/40'}`}
               >
                 <Icon className="h-5 w-5 shrink-0" />
-                {!isCollapsed && (
-                  <>
-                    <span className="flex-1 truncate text-left text-sm font-medium">{item.label}</span>
-                    {hasSubItems && (isExpanded ? <ChevronDownIcon className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />)}
-                  </>
+                <span className={`flex-1 truncate text-left text-sm font-semibold ${isCollapsed ? 'md:hidden' : ''}`}>{item.label}</span>
+                {hasSubItems && (
+                  <span className={isCollapsed ? 'md:hidden' : ''}>
+                    {isExpanded ? <ChevronDownIcon className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  </span>
                 )}
               </button>
 
-              {hasSubItems && isExpanded && !isCollapsed && (
-                <div className="ml-9 space-y-1 animate-fade-in">
+              {hasSubItems && isExpanded && (
+                <div className={`ml-9 space-y-1 animate-fade-in ${isCollapsed ? 'md:hidden' : ''}`}>
                   {item.subItems.map((subItem) => {
                     const SubIcon = subItem.icon;
-                    const isSubActive = currentPage === subItem.id;
+                    const isSubActive = activeMenuPage === subItem.id;
 
                     return (
                       <button
                         key={subItem.id}
                         onClick={() => setPage(subItem.id)}
-                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 transition-all duration-200 ${isSubActive ? 'bg-slate-800 text-white' : 'text-slate-500 hover:bg-slate-800/50 hover:text-slate-300'}`}
+                        aria-current={isSubActive ? 'page' : undefined}
+                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 ring-inset transition-all duration-200 ${isSubActive ? 'bg-indigo-500/30 font-semibold text-white ring-1 ring-indigo-400/60' : 'text-slate-400 hover:bg-indigo-500/15 hover:text-white'}`}
                       >
                         <SubIcon className="h-4 w-4 shrink-0" />
                         <span className="truncate text-sm">{subItem.label}</span>
@@ -189,20 +216,21 @@ const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
-      <div className={`space-y-2 border-t border-slate-800 p-4 transition-all duration-300 ${isCollapsed ? 'px-2' : ''}`}>
+      <div className={`space-y-2 border-t border-slate-800 p-4 transition-all duration-300 ${isCollapsed ? 'md:px-2' : ''}`}>
         {canAccessPage(currentUser, 'settings') && (
           <button
             onClick={() => setPage('settings')}
             title={isCollapsed ? 'Sistem Ayarları' : ''}
-            className={`w-full rounded-xl transition-colors ${isCollapsed ? 'justify-center p-3' : 'gap-3 px-4 py-3'} flex items-center ${currentPage === 'settings' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}
+            aria-current={activeMenuPage === 'settings' ? 'page' : undefined}
+            className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 ring-inset transition-all ${isCollapsed ? 'md:justify-center md:gap-0 md:p-3' : ''} ${activeMenuPage === 'settings' ? 'bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-lg ring-1 ring-indigo-300/60' : 'text-slate-400 hover:bg-indigo-500/20 hover:text-white hover:ring-1 hover:ring-indigo-400/40'}`}
           >
             <SettingsIcon className="h-5 w-5 shrink-0" />
-            {!isCollapsed && <span className="text-sm font-medium">Sistem Ayarları</span>}
+            <span className={`text-sm font-semibold ${isCollapsed ? 'md:hidden' : ''}`}>Sistem Ayarları</span>
           </button>
         )}
 
         <div
-          className={`flex w-full items-center rounded-xl border border-slate-800 bg-slate-800/50 ${isCollapsed ? 'justify-center p-2' : 'gap-3 px-3 py-3'}`}
+          className={`flex w-full items-center gap-3 rounded-xl border border-slate-800 bg-slate-800/50 px-3 py-3 ${isCollapsed ? 'md:justify-center md:gap-0 md:p-2' : ''}`}
           title={isCollapsed ? `${currentUser.full_name} (${currentUser.role})` : undefined}
         >
           <div className="relative shrink-0">
@@ -223,26 +251,22 @@ const Sidebar: React.FC<SidebarProps> = ({
               'bg-amber-500'
             }`} />
           </div>
-          {!isCollapsed && (
-            <>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-white">{currentUser.full_name}</p>
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">{currentUser.role}</p>
-              </div>
-            </>
-          )}
+          <div className={`min-w-0 flex-1 ${isCollapsed ? 'md:hidden' : ''}`}>
+            <p className="truncate text-sm font-medium text-white">{currentUser.full_name}</p>
+            <p className="text-[10px] uppercase tracking-wider text-slate-400">{currentUser.role}</p>
+          </div>
         </div>
 
          <button
            onClick={() => void onLogout()}
            title={isCollapsed ? 'Çıkış Yap' : ''}
-           className={`w-full rounded-xl text-xs font-medium text-rose-400 transition-colors hover:bg-slate-800 hover:text-rose-300 ${isCollapsed ? 'justify-center p-3' : 'gap-3 px-4 py-2'} flex items-center`}
+           className={`flex w-full items-center gap-3 rounded-xl px-4 py-2 text-xs font-medium text-rose-400 transition-colors hover:bg-slate-800 hover:text-rose-300 ${isCollapsed ? 'md:justify-center md:gap-0 md:p-3' : ''}`}
          >
            <LogOut className="h-4 w-4 shrink-0" />
-           {!isCollapsed && <span>Çıkış Yap</span>}
+           <span className={isCollapsed ? 'md:hidden' : ''}>Çıkış Yap</span>
          </button>
       </div>
-    </div>
+    </aside>
   );
 };
 

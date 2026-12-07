@@ -3,15 +3,21 @@ import { authorizeAuthenticatedActor, type AuthenticatedActor } from '../_shared
 import { corsHeaders, handleCors } from '../_shared/cors.ts';
 import { errorResponse, jsonResponse, SafeError } from '../_shared/safeErrors.ts';
 import { isUuid } from '../_shared/userHierarchy.ts';
+import { deleteDriveFile, uploadStudentDocumentToDrive } from '../_shared/googleDrive.ts';
 
 const BUCKET = 'student-documents';
-const MAX_FILE_BYTES = 3 * 1024 * 1024;
-const MAX_MULTIPART_BYTES = MAX_FILE_BYTES + 64 * 1024;
 const VIEW_URL_SECONDS = 300;
 const SHARE_HOURS = new Set([24, 72, 168]);
 
 type AdminClient = ReturnType<typeof createClient>;
-type StudentRow = { id: string; branch_id: string | null; counselor_id: string | null; student_user_id: string | null };
+type StudentRow = {
+  id: string;
+  branch_id: string | null;
+  counselor_id: string | null;
+  student_user_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+};
 type DocumentRow = {
   id: string;
   student_id: string;
@@ -26,6 +32,8 @@ type DocumentRow = {
   status: 'uploaded' | 'approved' | 'rejected' | 'archived';
   archived_at: string | null;
   created_at: string;
+  google_drive_file_id: string | null;
+  google_drive_folder_id: string | null;
   document_types?: unknown;
   student_document_share_links?: Array<{
     id: string;
@@ -96,10 +104,6 @@ async function handleJsonOperation(admin: AdminClient, actor: AuthenticatedActor
 }
 
 async function handleUpload(admin: AdminClient, actor: AuthenticatedActor, req: Request) {
-  const contentLength = Number(req.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BYTES) {
-    throw new SafeError('PAYLOAD_TOO_LARGE', 'Belge en fazla 3 MB olabilir.', 413);
-  }
   let form: FormData;
   try {
     form = await req.formData();
@@ -113,38 +117,28 @@ async function handleUpload(admin: AdminClient, actor: AuthenticatedActor, req: 
   }
   const studentId = requiredUuid(form.get('student_id'), 'student_id');
   const documentTypeId = requiredUuid(form.get('document_type_id'), 'document_type_id');
+  const uploadNoteValue = form.get('upload_note');
+  if (uploadNoteValue !== null && typeof uploadNoteValue !== 'string') {
+    throw new SafeError('VALIDATION_ERROR', 'Belge notu metin olmalıdır.', 400);
+  }
+  const uploadNote = (uploadNoteValue || '').trim();
+  if (uploadNote.length > 80) {
+    throw new SafeError('VALIDATION_ERROR', 'Belge notu en fazla 80 karakter olabilir.', 400);
+  }
   const file = form.get('file');
   if (!(file instanceof File) || file.size < 1) {
     throw new SafeError('VALIDATION_ERROR', 'Boş olmayan bir file alanı zorunludur.', 400);
   }
-  if (file.size > MAX_FILE_BYTES) {
-    throw new SafeError('PAYLOAD_TOO_LARGE', 'Belge en fazla 3 MB olabilir.', 413);
-  }
-
   const student = await authorizeStudent(admin, actor, studentId);
   const { data: definition, error: typeError } = await admin
     .from('document_types')
-    .select('id, is_active, allow_multiple')
+    .select('id, name, english_name, is_active')
     .eq('id', documentTypeId)
     .maybeSingle();
   if (typeError) internalFailure('Belge türü okunamadı', typeError);
   if (!definition || !definition.is_active) {
     throw new SafeError('VALIDATION_ERROR', 'Belge türü bulunamadı veya aktif değil.', 400);
   }
-  if (actor.role === 'Öğrenci' && !definition.allow_multiple) {
-    const { data: existing, error: existingError } = await admin
-      .from('student_documents')
-      .select('id')
-      .eq('student_id', student.id)
-      .eq('document_type_id', documentTypeId)
-      .neq('status', 'archived')
-      .limit(1);
-    if (existingError) internalFailure('Mevcut öğrenci belgesi doğrulanamadı', existingError);
-    if (existing?.length) {
-      throw new SafeError('CONFLICT', 'Mevcut belgenin yeni sürümü için danışmanınızla iletişime geçin.', 409);
-    }
-  }
-
   const bytes = new Uint8Array(await file.arrayBuffer());
   const detected = detectFileType(bytes);
   if (!detected || file.type !== detected.mime) {
@@ -158,7 +152,21 @@ async function handleUpload(admin: AdminClient, actor: AuthenticatedActor, req: 
   const documentId = crypto.randomUUID();
   const storagePath = `${student.branch_id}/${student.id}/${documentId}/${crypto.randomUUID()}.${detected.extension}`;
   const sha256 = await digestHex(bytes);
-  const originalFileName = normalizeOriginalName(file.name);
+  const { data: existingDocuments, error: existingDocumentsError } = await admin
+    .from('student_documents')
+    .select('original_name, document_type_id')
+    .eq('student_id', student.id);
+  if (existingDocumentsError) internalFailure('Mevcut belge adları doğrulanamadı', existingDocumentsError);
+  const uploadNumber = (existingDocuments || [])
+    .filter((document: { document_type_id: string }) => document.document_type_id === documentTypeId).length + 1;
+  const fileNameSuffix = toEnglishFilePart(uploadNote) || String(uploadNumber);
+  const originalFileName = createDocumentFileName(
+    student,
+    definition.english_name || definition.name,
+    detected.extension,
+    fileNameSuffix,
+    new Set((existingDocuments || []).map((document: { original_name: string }) => document.original_name.toLocaleLowerCase('en-US'))),
+  );
   const { error: uploadError } = await admin.storage.from(BUCKET).upload(storagePath, bytes, {
     contentType: detected.mime,
     cacheControl: 'private, max-age=0',
@@ -169,8 +177,23 @@ async function handleUpload(admin: AdminClient, actor: AuthenticatedActor, req: 
     throw new SafeError('INTERNAL_ERROR', 'Belge yüklenemedi.', 500);
   }
 
+  let driveCopy: { fileId: string; folderId: string };
+  try {
+    driveCopy = await uploadStudentDocumentToDrive(
+      student,
+      documentId,
+      originalFileName,
+      detected.mime,
+      bytes,
+    );
+  } catch (driveError) {
+    await rollbackUploadedFile(admin, storagePath, documentId, driveError);
+    console.error('Google Drive senkronizasyonu başarısız:', driveError);
+    throw new SafeError('DRIVE_UPLOAD_FAILED', 'Evrak Google Drive’a eklenemedi; yükleme geri alındı.', 502);
+  }
+
   const auditFields = requestAuditFields(req);
-  const { data: registeredDocuments, error: insertError } = await admin.rpc('register_student_document', {
+  const { data: registeredDocuments, error: insertError } = await admin.rpc('register_student_document_with_drive', {
     p_id: documentId,
     p_student_id: student.id,
     p_branch_id: student.branch_id,
@@ -181,13 +204,30 @@ async function handleUpload(admin: AdminClient, actor: AuthenticatedActor, req: 
     p_size_bytes: file.size,
     p_checksum_sha256: sha256,
     p_uploaded_by: actor.id,
+    p_google_drive_file_id: driveCopy.fileId,
+    p_google_drive_folder_id: driveCopy.folderId,
     p_ip_address: auditFields.ip_address,
     p_user_agent: auditFields.user_agent,
   });
   const document = registeredDocuments?.[0];
   if (insertError || !document) {
     await rollbackUploadedFile(admin, storagePath, documentId, insertError);
+    await rollbackDriveFile(driveCopy.fileId, documentId, insertError);
     throw new SafeError('CONSISTENCY_ERROR', 'Belge kaydı oluşturulamadı; yükleme geri alındı.', 500);
+  }
+
+  const { error: auditUpdateError } = await admin
+    .from('student_document_audit_log')
+    .update({
+      metadata: {
+        actor_user_name: actor.full_name,
+        action_at: new Date().toISOString(),
+      },
+    })
+    .eq('document_id', documentId)
+    .eq('event_type', 'upload');
+  if (auditUpdateError) {
+    console.error('Belge yükleme loguna kullanıcı adı eklenemedi:', auditUpdateError);
   }
 
   return { document: publicDocument(document as DocumentRow) };
@@ -350,10 +390,18 @@ async function permanentlyDeleteDocument(
   body: Record<string, unknown>,
   req: Request,
 ) {
-  if (actor.role !== 'Super Admin') {
-    throw new SafeError('FORBIDDEN', 'Kalıcı silme yalnız Super Admin tarafından yapılabilir.', 403);
+  if (!['Super Admin', 'Admin', 'Şube Müdürü', 'Danışman'].includes(actor.role)) {
+    throw new SafeError('FORBIDDEN', 'Belge silme yetkiniz bulunmuyor.', 403);
   }
   const document = await authorizedDocument(admin, actor, requiredUuid(body.document_id, 'document_id'));
+  if (document.google_drive_file_id) {
+    try {
+      await deleteDriveFile(document.google_drive_file_id);
+    } catch (driveError) {
+      console.error('Google Drive kalıcı silme işlemi başarısız:', driveError);
+      throw new SafeError('DRIVE_DELETE_FAILED', 'Google Drive kopyası silinemedi; işlem durduruldu.', 502);
+    }
+  }
   const { error: storageError } = await admin.storage.from(BUCKET).remove([document.storage_path]);
   if (storageError) internalFailure('Belge dosyası kalıcı olarak silinemedi', storageError);
 
@@ -368,7 +416,13 @@ async function permanentlyDeleteDocument(
   await writeAudit(admin, {
     document_id: null, student_id: document.student_id, actor_user_id: actor.id,
     event_type: 'permanently_deleted', ...requestAuditFields(req),
-     metadata: { document_id: document.id, storage_path: document.storage_path, checksum_sha256: document.checksum_sha256 },
+     metadata: {
+       document_id: document.id,
+       storage_path: document.storage_path,
+       checksum_sha256: document.checksum_sha256,
+       actor_user_name: actor.full_name,
+       action_at: new Date().toISOString(),
+     },
   });
   return { document_id: document.id, permanently_deleted: true };
 }
@@ -379,7 +433,7 @@ async function authorizeStudent(
   studentId: string,
 ): Promise<StudentRow & { branch_id: string }> {
   const { data: student, error } = await admin.from('student_profiles')
-    .select('id, branch_id, counselor_id, student_user_id')
+    .select('id, branch_id, counselor_id, student_user_id, first_name, last_name')
     .eq('id', studentId)
     .maybeSingle();
   if (error) internalFailure('Öğrenci bilgisi okunamadı', error);
@@ -430,6 +484,16 @@ async function rollbackUploadedFile(
   }
 }
 
+async function rollbackDriveFile(fileId: string, documentId: string, cause: unknown) {
+  try {
+    await deleteDriveFile(fileId);
+  } catch (rollbackError) {
+    console.error('KRİTİK: Belge kayıt hatasından sonra Google Drive rollback başarısız:', {
+      documentId, fileId, cause, rollbackError,
+    });
+  }
+}
+
 function publicDocument(row: DocumentRow) {
   const activeShare = (row.student_document_share_links ?? [])
     .filter((share) => !share.revoked_at && new Date(share.expires_at).getTime() > Date.now())
@@ -443,6 +507,7 @@ function publicDocument(row: DocumentRow) {
     mime_type: row.mime_type,
      size_bytes: row.size_bytes,
      checksum_sha256: row.checksum_sha256,
+     google_drive_folder_id: row.google_drive_folder_id,
      version: row.version,
     status: row.status,
     archived_at: row.archived_at,
@@ -470,8 +535,42 @@ function detectFileType(bytes: Uint8Array): { mime: string; extension: string } 
   return null;
 }
 
-function normalizeOriginalName(value: string) {
-  return value.replace(/[\\/\u0000-\u001f\u007f]/g, '_').trim().slice(0, 240) || 'document';
+function createDocumentFileName(
+  student: Pick<StudentRow, 'first_name' | 'last_name'>,
+  englishDocumentName: string | null,
+  extension: string,
+  suffix: string,
+  existingNames: Set<string>,
+) {
+  const parts = [
+    toEnglishFilePart(student.first_name || ''),
+    toEnglishFilePart(student.last_name || ''),
+    toEnglishFilePart(englishDocumentName || 'Document'),
+    toEnglishFilePart(suffix),
+  ].filter(Boolean);
+  const baseName = parts.join('_').slice(0, 220).replace(/_+$/g, '') || 'Document';
+  let candidate = `${baseName}.${extension}`;
+  let duplicateNumber = 2;
+  while (existingNames.has(candidate.toLocaleLowerCase('en-US'))) {
+    const numberedBase = `${baseName.slice(0, 215)}_${duplicateNumber}`;
+    candidate = `${numberedBase}.${extension}`;
+    duplicateNumber += 1;
+  }
+  return candidate;
+}
+
+function toEnglishFilePart(value: string) {
+  const turkishMap: Record<string, string> = {
+    Ç: 'C', Ğ: 'G', İ: 'I', Ö: 'O', Ş: 'S', Ü: 'U',
+    ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u',
+  };
+  return value
+    .replace(/[ÇĞİÖŞÜçğıöşü]/g, character => turkishMap[character] || character)
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/_+/g, '_');
 }
 
 function randomToken() {
