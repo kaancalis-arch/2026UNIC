@@ -5153,7 +5153,7 @@ const Settings: React.FC<{
     };
 
     return (
-        <div className="max-w-6xl mx-auto space-y-8 pb-20 h-full">
+        <div className="h-full w-full space-y-8 pb-20">
             {/* Header Section */}
             <motion.div
                 initial={{ opacity: 0, y: -20 }}

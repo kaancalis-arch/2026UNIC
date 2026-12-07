@@ -110,9 +110,9 @@ export default function StudentAssignmentEditor({
   };
 
   return (
-    <section className="w-full basis-full print:hidden">
+    <section className="w-fit max-w-full print:hidden">
       {isLoading ? <div className="flex items-center gap-2 px-1 text-sm text-slate-300"><Loader2 className="h-4 w-4 animate-spin" /> Seçenekler yükleniyor...</div> : (
-        <div className="grid justify-start gap-2 md:grid-cols-[170px_200px_170px_100px]">
+        <div className="grid grid-cols-1 justify-start gap-2 sm:grid-cols-[140px_160px]">
           <label className="block">
             <div className="relative">
               <Building2 className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-indigo-200" />
@@ -120,7 +120,7 @@ export default function StudentAssignmentEditor({
               setSelectedBranchId(event.target.value);
               setSelectedPrimaryId('');
               setSelectedRepresentativeId('');
-            }} className="w-full rounded-lg border border-white/15 bg-white/10 py-2 pl-8 pr-2 text-xs text-white outline-none transition-colors hover:bg-white/15 disabled:bg-white/5 disabled:text-slate-300 [&>option]:text-slate-900">
+            }} className="h-8 w-full truncate rounded-lg border border-white/15 bg-white/10 py-1.5 pl-8 pr-2 text-[11px] text-white outline-none transition-colors hover:bg-white/15 disabled:bg-white/5 disabled:text-slate-300 [&>option]:text-slate-900">
               <option value="">Şube seçin</option>
               {options.branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
             </select>
@@ -132,7 +132,7 @@ export default function StudentAssignmentEditor({
             <select value={selectedPrimaryId} disabled={!selectedBranchId || isSaving} onChange={event => {
               setSelectedPrimaryId(event.target.value);
               setSelectedRepresentativeId('');
-            }} className="w-full rounded-lg border border-white/15 bg-white/10 py-2 pl-8 pr-2 text-xs text-white outline-none transition-colors hover:bg-white/15 disabled:bg-white/5 disabled:text-slate-300 [&>option]:text-slate-900">
+            }} className="h-8 w-full truncate rounded-lg border border-white/15 bg-white/10 py-1.5 pl-8 pr-2 text-[11px] text-white outline-none transition-colors hover:bg-white/15 disabled:bg-white/5 disabled:text-slate-300 [&>option]:text-slate-900">
               <option value="">Danışman seçin</option>
               {primaryUsers.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}
             </select>
@@ -141,13 +141,13 @@ export default function StudentAssignmentEditor({
           <label className="block">
             <div className="relative">
               <UserRoundCog className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-indigo-200" />
-              <select value={selectedRepresentativeId} disabled={!selectedBranchId || isSaving} onChange={event => setSelectedRepresentativeId(event.target.value)} className={`w-full rounded-lg border border-white/15 bg-white/10 py-2 pl-8 pr-2 text-xs outline-none transition-colors hover:bg-white/15 disabled:bg-white/5 disabled:text-slate-300 [&>option]:text-slate-900 ${selectedRepresentativeId ? 'text-white' : 'text-slate-400'}`}>
+              <select value={selectedRepresentativeId} disabled={!selectedBranchId || isSaving} onChange={event => setSelectedRepresentativeId(event.target.value)} className={`h-8 w-full truncate rounded-lg border border-white/15 bg-white/10 py-1.5 pl-8 pr-2 text-[11px] outline-none transition-colors hover:bg-white/15 disabled:bg-white/5 disabled:text-slate-300 [&>option]:text-slate-900 ${selectedRepresentativeId ? 'text-white' : 'text-slate-400'}`}>
                 <option value="">Temsilci seçin</option>
                 {representatives.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}
               </select>
             </div>
           </label>
-          <button type="button" onClick={() => void save()} disabled={isSaving || !selectedBranchId || !selectedPrimaryId} className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/15 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white/25 disabled:opacity-50">
+          <button type="button" onClick={() => void save()} disabled={isSaving || !selectedBranchId || !selectedPrimaryId} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/15 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-white/25 disabled:opacity-50">
             {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}{isSaving ? 'Bekleyin' : 'Kaydet'}
           </button>
         </div>

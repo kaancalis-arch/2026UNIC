@@ -536,6 +536,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   });
   const [showAppForm, setShowAppForm] = useState(false);
   const [isAddingApplication, setIsAddingApplication] = useState(false);
+  const [deletingApplicationId, setDeletingApplicationId] = useState<string | null>(null);
   const [applicationError, setApplicationError] = useState('');
   const [applicationNoteInputs, setApplicationNoteInputs] = useState<Record<string, string>>({});
   const [savingApplicationNoteId, setSavingApplicationNoteId] = useState<string | null>(null);
@@ -643,6 +644,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
     setApplicationLogoPreview(null);
     setApplicationError('');
     setIsAddingApplication(false);
+    setDeletingApplicationId(null);
     setReminderDateInput(initialStudent.reminderDate || '');
     setProfileNotes([]);
     setIsLoadingProfileNotes(true);
@@ -1005,6 +1007,32 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
         setApplicationError(`Başvuru kaydedilemedi: ${message}`);
     } finally {
         setIsAddingApplication(false);
+    }
+  };
+
+  const handleDeleteApplication = async (application: UniversityApplication) => {
+    if (deletingApplicationId || !window.confirm(`${application.universityName} başvurusu silinsin mi?`)) return;
+
+    const previousApps = student.applications || [];
+    const updatedApps = previousApps.filter(item => item.id !== application.id);
+    setApplicationError('');
+    setDeletingApplicationId(application.id);
+    setStudent(previous => ({ ...previous, applications: updatedApps }));
+
+    try {
+      await studentService.update(student.id, { applications: updatedApps });
+      setApplicationNoteInputs(previous => {
+        const next = { ...previous };
+        delete next[application.id];
+        return next;
+      });
+    } catch (error) {
+      console.error('Failed to delete application', error);
+      setStudent(previous => ({ ...previous, applications: previousApps }));
+      const message = error instanceof Error ? error.message : 'Bilinmeyen hata';
+      setApplicationError(`Başvuru silinemedi: ${message}`);
+    } finally {
+      setDeletingApplicationId(null);
     }
   };
 
@@ -3972,7 +4000,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div className="min-w-0 flex-1 overflow-x-auto px-1">
-            <div className="grid min-w-[680px] grid-cols-[minmax(210px,1fr)_1px_130px_1px_minmax(290px,1fr)] items-center gap-x-3 gap-y-3 text-[13px] text-slate-300 print:text-slate-600">
+            <div className="grid min-w-[1100px] grid-cols-[360px_1px_130px_1px_minmax(220px,1fr)_1px_308px] items-center gap-x-3 gap-y-3 text-[13px] text-slate-300 print:text-slate-600">
                 <div className="flex min-w-0 items-center gap-2">
                     <h2 className="truncate text-2xl font-bold text-white print:text-slate-800">{student.firstName} {student.lastName}</h2>
                     <button
@@ -3993,10 +4021,18 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                     <Mail className="h-4 w-4 shrink-0 text-slate-400" />
                     <span className="truncate">{student.email || '-'}</span>
                 </span>
+                <span className="h-12 w-px bg-white/15 print:hidden" />
+                <StudentAssignmentEditor
+                  studentId={student.id}
+                  branchId={student.branchId}
+                  assignedUserId={student.assignedUserId}
+                  representativeUserId={student.representativeUserId}
+                  onAssigned={assignment => setStudent(previous => ({ ...previous, ...assignment }))}
+                />
 
                 {student.parentInfo?.fullName && (
                     <>
-                        <div className="flex min-w-0 items-center gap-2 font-medium">
+                        <div className="col-start-1 flex min-w-0 items-center gap-2 font-medium">
                             <User className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
                             <span className="shrink-0 rounded-md bg-indigo-400/15 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200 print:bg-indigo-50 print:text-indigo-600">
                                 {student.parentInfo.relationship || 'Veli'}
@@ -4018,7 +4054,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
 
                 {student.parent2Info?.fullName ? (
                     <>
-                        <div className="flex min-w-0 items-center gap-2 font-medium">
+                        <div className="col-start-1 flex min-w-0 items-center gap-2 font-medium">
                             <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                             <span className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200 print:bg-slate-100 print:text-slate-500">
                                 {student.parent2Info.relationship || 'Veli'}
@@ -4038,7 +4074,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                     </>
                 ) : (
                     <>
-                        <div aria-hidden="true" className="invisible flex h-5 min-w-0 items-center gap-2">İkinci veli</div>
+                        <div aria-hidden="true" className="invisible col-start-1 flex h-5 min-w-0 items-center gap-2">İkinci veli</div>
                         <span aria-hidden="true" className="invisible h-5 w-px" />
                         <span aria-hidden="true" className="invisible h-5">Telefon</span>
                         <span aria-hidden="true" className="invisible h-5 w-px" />
@@ -4046,13 +4082,6 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                     </>
                 )}
            </div>
-            <StudentAssignmentEditor
-              studentId={student.id}
-              branchId={student.branchId}
-              assignedUserId={student.assignedUserId}
-              representativeUserId={student.representativeUserId}
-              onAssigned={assignment => setStudent(previous => ({ ...previous, ...assignment }))}
-            />
           </div>
         </div>
       </div>
@@ -4105,9 +4134,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
           <div className="space-y-6 animate-fade-in print:block print:space-y-6">
             {renderInterestedProgramsCard()}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 print:block print:space-y-6">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)] print:block print:space-y-6">
             
-            <div className="lg:col-span-2 space-y-6">
+            <div className="min-w-0 space-y-6">
                  {/* Academic Info */}
                   {shouldShowProfileBox('academic') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                     <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
@@ -4279,7 +4308,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                 </div>}
 
                 {/* Preferences */}
-                {shouldShowProfileBox('preferences') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none max-w-2xl">
+                {shouldShowProfileBox('preferences') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                      <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
                             <BookOpen className="w-5 h-5 text-indigo-600 print:text-black" />
@@ -4403,7 +4432,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                      )}
                 </div>}
 
-                {showLanguageEducationProfileBox && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none max-w-2xl">
+                {showLanguageEducationProfileBox && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                      <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
                             <Globe className="w-5 h-5 text-indigo-600 print:text-black" />
@@ -4428,7 +4457,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                 </div>}
             </div>
 
-            <div className="space-y-6 print:mt-6">
+            <div className="min-w-0 space-y-6 print:mt-6">
                 {(currentStage === PipelineStage.PROCESS || currentStage === PipelineStage.ENROLLMENT) && (
                     <div
                         role="button"
@@ -4580,7 +4609,10 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                     </div>
                 </div>}
 
-                {shouldShowProfileBox('citizenship') && renderCitizenshipCard()}
+            </div>
+
+            <div className="min-w-0 space-y-6 lg:col-span-2 xl:col-span-1 print:mt-6">
+                 {shouldShowProfileBox('citizenship') && renderCitizenshipCard()}
 
 
 
@@ -4986,7 +5018,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                 )}
                 {applicationError && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">{applicationError}</div>}
 
-                <div className="grid grid-cols-1 gap-4">
+                <div className={`grid grid-cols-1 gap-4 ${(student.applications?.length || 0) <= 1 ? 'md:grid-cols-1' : 'md:grid-cols-2'} ${(student.applications?.length || 0) === 2 || (student.applications?.length || 0) === 4 ? 'xl:grid-cols-2' : (student.applications?.length || 0) >= 3 ? 'xl:grid-cols-3' : 'xl:grid-cols-1'}`}>
                     {student.applications?.map(app => {
                         const statusOption = APPLICATION_STATUS_OPTIONS.find(option => option.value === app.status) || APPLICATION_STATUS_OPTIONS[0];
                         const StatusIcon = statusOption.Icon;
@@ -4994,9 +5026,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                         const applicationCountry = allCountriesData.find(country => country.name === app.country);
                         const applicationCountryCode = app.country ? getCountryCode(app.country) : '';
                         return (
-                            <div key={app.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                                    <div className="flex items-center gap-4">
+                            <div key={app.id} className="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                                <div className="flex flex-col gap-4">
+                                    <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center">
                                         <div className="flex shrink-0 items-center gap-2">
                                             {applicationUniversity?.logo ? (
                                                 <button
@@ -5004,12 +5036,12 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                                     onClick={() => setApplicationLogoPreview({ url: applicationUniversity.logo, universityName: app.universityName })}
                                                     title="Logoyu büyüt"
                                                     aria-label={`${app.universityName} logosunu büyüt`}
-                                                    className="group flex h-28 w-48 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:border-indigo-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                                                    className="group flex h-24 w-36 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:border-indigo-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-300"
                                                 >
                                                     <img src={applicationUniversity.logo} alt={`${app.universityName} logosu`} className="h-full w-full object-contain transition group-hover:scale-105" />
                                                 </button>
                                             ) : (
-                                                <div className="flex h-28 w-48 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white shadow-sm">
+                                                <div className="flex h-24 w-36 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white shadow-sm">
                                                     <GraduationCap className="h-12 w-12 text-indigo-400" />
                                                 </div>
                                             )}
@@ -5023,12 +5055,12 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                                 )}
                                             </div>
                                         </div>
-                                        <div>
+                                        <div className="min-w-0">
                                             <h4 className="font-bold text-slate-900">{app.universityName}</h4>
                                             <p className={`text-sm ${app.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{app.programName}</p>
                                         </div>
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-3">
+                                    <div className="flex flex-wrap items-center gap-2">
                                         <div className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 ${statusOption.badgeClass}`}>
                                             <StatusIcon className="h-4 w-4" />
                                             <select value={app.status} onChange={event => void updateAppStatus(app.id, event.target.value as ApplicationStatus)} className="bg-transparent text-xs font-bold outline-none">
@@ -5038,9 +5070,19 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                         {(app.status === 'Kabul' || app.status === 'Şartlı Kabul') && (
                                             <button onClick={() => handleEnrollment(app.id)} className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white shadow-md transition-all hover:bg-indigo-700">İşlem Sürecine Geç</button>
                                         )}
+                                        <button
+                                            type="button"
+                                            disabled={deletingApplicationId !== null}
+                                            onClick={() => void handleDeleteApplication(app)}
+                                            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                            aria-label={`${app.universityName} başvurusunu sil`}
+                                        >
+                                            {deletingApplicationId === app.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                                            Sil
+                                        </button>
                                     </div>
                                 </div>
-                                <div className="mt-4 border-t border-slate-100 pt-4">
+                                <div className="mt-4 flex-1 border-t border-slate-100 pt-4">
                                     <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
                                     {(app.notes || (app.noteItems?.length || 0) > 0) && (
                                         <ul className="mb-3 space-y-2">

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { Menu } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import Dashboard from './pages/Dashboard';
 import StudentList from './pages/StudentList';
@@ -24,6 +25,8 @@ import SharedAIAdvisorReport from './pages/SharedAIAdvisorReport';
 import MyProfile from './pages/MyProfile';
 import MyRoadmap from './pages/MyRoadmap';
 import MyFiles from './pages/MyFiles';
+import PrivacyPolicy from './pages/PrivacyPolicy';
+import TermsOfService from './pages/TermsOfService';
 import { Student, UniversityData, UniversitySearchFilters } from './types';
 import { useAuth } from './auth/AuthContext';
 import { canAccessPage, getDefaultPage } from './auth/permissions';
@@ -74,10 +77,13 @@ const App: React.FC = () => {
   const [openStudentDetailedAnalysis, setOpenStudentDetailedAnalysis] = useState(false);
   const [selectedUniversity, setSelectedUniversity] = useState<UniversityData | null>(getStoredUniversity);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [studentStageFilter, setStudentStageFilter] = useState<string | null>(getStageFromHash());
   const [dashboardSearchRequest, setDashboardSearchRequest] = useState<{ filters: UniversitySearchFilters; id: number } | null>(null);
   const shareTokenMatch = pathname.match(/^\/share\/document\/([^/]+)\/?$/);
   const reportShareTokenMatch = pathname.match(/^\/share\/report\/([^/]+)\/?$/);
+  const isPrivacyPolicy = pathname === '/privacy-policy' || pathname === '/privacy-policy/';
+  const isTermsOfService = pathname === '/terms-of-service' || pathname === '/terms-of-service/';
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) setCurrentPage('dashboard');
@@ -231,6 +237,14 @@ const App: React.FC = () => {
     }
   };
 
+  if (isPrivacyPolicy) {
+    return <PrivacyPolicy />;
+  }
+
+  if (isTermsOfService) {
+    return <TermsOfService />;
+  }
+
   if (shareTokenMatch) {
     return <SharedStudentDocument token={shareTokenMatch[1]} />;
   }
@@ -256,19 +270,43 @@ const App: React.FC = () => {
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50 font-sans">
+    <div className="min-h-screen w-full overflow-x-hidden bg-slate-50 font-sans">
+      {isMobileSidebarOpen && (
+        <button
+          type="button"
+          aria-label="Menüyü kapat"
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm md:hidden"
+          onClick={() => setIsMobileSidebarOpen(false)}
+        />
+      )}
+
       <Sidebar 
         currentPage={currentPage} 
-        setPage={setCurrentPage} 
+        setPage={(page) => {
+          setCurrentPage(page);
+          setIsMobileSidebarOpen(false);
+        }}
         currentUser={currentUser}
         onLogout={handleLogout}
         isCollapsed={isSidebarCollapsed}
         onToggle={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+        isMobileOpen={isMobileSidebarOpen}
+        onMobileClose={() => setIsMobileSidebarOpen(false)}
       />
-      
-      <main className={`flex-1 p-8 ${isSidebarCollapsed ? 'ml-20' : 'ml-64'} transition-[margin] duration-300`}>
-        <div className="max-w-6xl mx-auto h-full">
-           {renderContent()}
+
+      <main className={`min-w-0 max-w-none overflow-x-clip p-4 pt-20 transition-[margin] duration-300 sm:p-6 sm:pt-20 md:pt-6 lg:p-8 ${isSidebarCollapsed ? 'md:ml-20' : 'md:ml-64'}`}>
+        <button
+          type="button"
+          aria-label="Menüyü aç"
+          aria-expanded={isMobileSidebarOpen}
+          onClick={() => setIsMobileSidebarOpen(true)}
+          className="fixed left-4 top-4 z-30 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white shadow-lg transition-colors hover:bg-indigo-600 md:hidden"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+
+        <div className="h-full w-full">
+          {renderContent()}
         </div>
       </main>
     </div>
