@@ -37,6 +37,7 @@ export interface UniversityApplication {
   country?: string;
   universityName: string;
   programName: string;
+  programLink?: string;
   status: ApplicationStatus;
   isEnrollmentTarget?: boolean;
   notes?: string;
@@ -47,7 +48,6 @@ export interface UniversityOffer extends UniversityApplication {
   country?: string;
   programType?: 'Bachelor' | 'Master';
   tuitionRange?: string;
-  programLink?: string;
 }
 
 export enum UserRole {

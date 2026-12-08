@@ -112,7 +112,7 @@ export default function StudentAssignmentEditor({
   return (
     <section className="w-fit max-w-full print:hidden">
       {isLoading ? <div className="flex items-center gap-2 px-1 text-sm text-slate-300"><Loader2 className="h-4 w-4 animate-spin" /> Seçenekler yükleniyor...</div> : (
-        <div className="grid grid-cols-1 justify-start gap-2 sm:grid-cols-[140px_160px]">
+        <div className="grid grid-cols-[128px_140px_132px_82px] items-center justify-start gap-1.5">
           <label className="block">
             <div className="relative">
               <Building2 className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-indigo-200" />
@@ -152,7 +152,7 @@ export default function StudentAssignmentEditor({
           </button>
         </div>
       )}
-      {message && <p className="mt-2 px-1 text-xs font-medium text-slate-300">{message}</p>}
+      {message && <p className="mt-1 px-1 text-[10px] font-medium text-slate-300">{message}</p>}
     </section>
   );
 }

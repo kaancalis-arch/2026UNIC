@@ -107,16 +107,20 @@ interface SuggestedProgramOffer {
 
 const APPLICATION_STATUS_OPTIONS: Array<{
   value: ApplicationStatus;
+  label: string;
   Icon: typeof Clock;
   activeClass: string;
   badgeClass: string;
 }> = [
-  { value: 'Başvuru Aşamasında', Icon: FileText, activeClass: 'border-indigo-300 bg-indigo-50 text-indigo-700', badgeClass: 'border-indigo-200 bg-indigo-50 text-indigo-700' },
-  { value: 'Sonuç Bekleniyor', Icon: Clock, activeClass: 'border-amber-300 bg-amber-50 text-amber-700', badgeClass: 'border-amber-200 bg-amber-50 text-amber-700' },
-  { value: 'Şartlı Kabul', Icon: AlertTriangle, activeClass: 'border-green-300 bg-green-50 text-green-700', badgeClass: 'border-green-300 bg-green-100 text-green-700' },
-  { value: 'Kabul', Icon: CheckCircle, activeClass: 'border-emerald-800 bg-emerald-700 text-white', badgeClass: 'border-emerald-800 bg-emerald-700 text-white' },
-  { value: 'Red', Icon: CircleX, activeClass: 'border-rose-300 bg-rose-50 text-rose-700', badgeClass: 'border-rose-200 bg-rose-50 text-rose-700' },
+  { value: 'Başvuru Aşamasında', label: 'Başvuru Aşamasında', Icon: FileText, activeClass: 'border-rose-300 bg-rose-50 text-rose-700', badgeClass: 'border-rose-200 bg-rose-50 text-rose-700' },
+  { value: 'Sonuç Bekleniyor', label: 'Başvuru Tamamlandı, Sonuç Bekleniyor', Icon: Clock, activeClass: 'border-amber-300 bg-amber-50 text-amber-700', badgeClass: 'border-amber-200 bg-amber-50 text-amber-700' },
+  { value: 'Şartlı Kabul', label: 'Şartlı Kabul', Icon: AlertTriangle, activeClass: 'border-green-300 bg-green-50 text-green-700', badgeClass: 'border-green-300 bg-green-100 text-green-700' },
+  { value: 'Kabul', label: 'Kabul', Icon: CheckCircle, activeClass: 'border-emerald-800 bg-emerald-700 text-white', badgeClass: 'border-emerald-800 bg-emerald-700 text-white' },
+  { value: 'Red', label: 'Red', Icon: CircleX, activeClass: 'border-rose-300 bg-rose-50 text-rose-700', badgeClass: 'border-rose-200 bg-rose-50 text-rose-700' },
 ];
+
+const getApplicationStatusLabel = (status: ApplicationStatus) =>
+  APPLICATION_STATUS_OPTIONS.find(option => option.value === status)?.label || status;
 
 const PARENT_RELATIONSHIP_OPTIONS = ['Anne', 'Baba', 'Vasi', 'Kardeş', 'Akraba', 'Diğer'];
 const DEPARTMENT_COACHING_RECOMMENDATION = 'Başvuru sürecinde en önemli karar eğitim alacağın bölüme karar vermektir. Eğitim Koçluğu Desteği alarak başvuru yapacağın bölümlere karar verebilirsin.';
@@ -983,11 +987,13 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
       setApplicationError('Ülke, üniversite ve bölüm seçimi zorunludur.');
       return;
     }
+    const selectedProgram = applicationPrograms.find((program: any) => program.name === newApp.programName);
     const application: UniversityApplication = {
         id: crypto.randomUUID(),
         country: newApp.country,
         universityName: newApp.universityName!,
         programName: newApp.programName!,
+        programLink: newApp.programLink || selectedProgram?.link || undefined,
         status: newApp.status || 'Başvuru Aşamasında',
         noteItems: [],
     };
@@ -998,7 +1004,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
     setStudent(previous => ({ ...previous, applications: updatedApps }));
     try {
         await studentService.update(student.id, { applications: updatedApps });
-        setNewApp({ country: '', universityName: '', programName: '', status: 'Başvuru Aşamasında', notes: '' });
+        setNewApp({ country: '', universityName: '', programName: '', programLink: '', status: 'Başvuru Aşamasında', notes: '' });
         setShowAppForm(false);
     } catch (error) {
         console.error("Failed to add application", error);
@@ -1440,29 +1446,148 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
     try {
       await document.fonts.ready;
       await Promise.all(Array.from(report.querySelectorAll('img')).map(image => image.decode().catch(() => undefined)));
-      const canvas = await html2canvas(report, {
+      const reportBlocks = Array.from(
+        report.querySelectorAll<HTMLElement>('[data-application-report-block="true"]')
+      );
+      if (reportBlocks.length === 0) throw new Error('Başvuru raporu içeriği bulunamadı.');
+      const pageHeader = report.querySelector<HTMLElement>('[data-application-report-page-header="true"]');
+      if (!pageHeader) throw new Error('Başvuru raporu başlığı bulunamadı.');
+
+      const pageHeaderCanvas = await html2canvas(pageHeader, {
         scale: 2,
         useCORS: true,
         logging: false,
         backgroundColor: '#ffffff',
+        onclone: clonedDocument => {
+          const clonedHeader = clonedDocument.querySelector<HTMLElement>('[data-application-report-page-header="true"]');
+          if (clonedHeader) clonedHeader.style.boxShadow = 'none';
+        },
       });
-      const imageData = canvas.toDataURL('image/png');
+      const pageHeaderImageData = pageHeaderCanvas.toDataURL('image/png');
+
+      const renderedBlocks = [] as Array<{
+        imageData: string;
+        aspectRatio: number;
+        gapBefore: number;
+        keepWithNext: boolean;
+      }>;
+      for (const block of reportBlocks) {
+        const canvas = await html2canvas(block, {
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          backgroundColor: '#ffffff',
+          onclone: clonedDocument => {
+            const clonedBlock = clonedDocument.querySelector<HTMLElement>(`[data-application-report-block-id="${block.dataset.applicationReportBlockId}"]`);
+            if (clonedBlock) clonedBlock.style.boxShadow = 'none';
+          },
+        });
+        renderedBlocks.push({
+          imageData: canvas.toDataURL('image/png'),
+          aspectRatio: canvas.height / canvas.width,
+          gapBefore: Number(block.dataset.applicationReportGapMm || 0),
+          keepWithNext: block.dataset.applicationReportKeepWithNext === 'true',
+        });
+      }
+
+      const footerLogoImage = new Image();
+      footerLogoImage.crossOrigin = 'anonymous';
+      footerLogoImage.src = REPORT_FOOTER_LOGO_URL;
+      await footerLogoImage.decode();
+      const footerLogoCanvas = document.createElement('canvas');
+      const footerLogoRenderScale = Math.min(1, 1000 / footerLogoImage.naturalWidth);
+      footerLogoCanvas.width = Math.max(1, Math.round(footerLogoImage.naturalWidth * footerLogoRenderScale));
+      footerLogoCanvas.height = Math.max(1, Math.round(footerLogoImage.naturalHeight * footerLogoRenderScale));
+      const footerLogoContext = footerLogoCanvas.getContext('2d');
+      if (!footerLogoContext) throw new Error('Footer logosu hazırlanamadı.');
+      footerLogoContext.globalAlpha = 0.35;
+      footerLogoContext.drawImage(footerLogoImage, 0, 0, footerLogoCanvas.width, footerLogoCanvas.height);
+      const footerLogoData = footerLogoCanvas.toDataURL('image/png');
+
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
-      const scaledHeight = canvas.height * (pageWidth / canvas.width);
-      let remainingHeight = scaledHeight;
-      let position = 0;
+      const horizontalMargin = 10;
+      const footerHeight = 18;
+      const contentWidth = pageWidth - (horizontalMargin * 2);
+      const pageHeaderTop = 6;
+      const pageHeaderHeight = contentWidth * (pageHeaderCanvas.height / pageHeaderCanvas.width);
+      const contentTop = pageHeaderTop + pageHeaderHeight + 4;
+      const contentBottom = pageHeight - footerHeight - 3;
+      const availableContentHeight = contentBottom - contentTop;
+      let cursorY = contentTop;
 
-      pdf.addImage(imageData, 'PNG', 0, position, pageWidth, scaledHeight);
-      remainingHeight -= pageHeight;
-      while (remainingHeight > 0) {
-        position = remainingHeight - scaledHeight;
+      const startNewPage = () => {
         pdf.addPage();
-        pdf.addImage(imageData, 'PNG', 0, position, pageWidth, scaledHeight);
-        remainingHeight -= pageHeight;
+        cursorY = contentTop;
+      };
+
+      renderedBlocks.forEach((block, index) => {
+        const naturalHeight = contentWidth * block.aspectRatio;
+        const scale = Math.min(1, availableContentHeight / naturalHeight);
+        const blockWidth = contentWidth * scale;
+        const blockHeight = naturalHeight * scale;
+        const gapBefore = cursorY === contentTop ? 0 : block.gapBefore;
+        const nextBlock = renderedBlocks[index + 1];
+        const nextHeight = nextBlock
+          ? Math.min(contentWidth * nextBlock.aspectRatio, availableContentHeight)
+          : 0;
+        const requiredHeight = gapBefore + blockHeight
+          + (block.keepWithNext && nextBlock ? nextBlock.gapBefore + nextHeight : 0);
+
+        if (cursorY > contentTop && cursorY + requiredHeight > contentBottom) {
+          startNewPage();
+        } else {
+          cursorY += gapBefore;
+        }
+
+        const x = horizontalMargin + ((contentWidth - blockWidth) / 2);
+        pdf.addImage(block.imageData, 'PNG', x, cursorY, blockWidth, blockHeight);
+        cursorY += blockHeight;
+      });
+
+      const pageCount = pdf.getNumberOfPages();
+      for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+        pdf.setPage(pageNumber);
+        pdf.setDrawColor(226, 232, 240);
+        pdf.setLineWidth(0.25);
+        pdf.line(horizontalMargin, pageHeight - footerHeight, pageWidth - horizontalMargin, pageHeight - footerHeight);
+        pdf.addImage(
+          pageHeaderImageData,
+          'PNG',
+          horizontalMargin,
+          pageHeaderTop,
+          contentWidth,
+          pageHeaderHeight,
+        );
+
+        const footerLogoMaxWidth = 46;
+        const footerLogoMaxHeight = footerHeight - 4;
+        const footerLogoScale = Math.min(
+          footerLogoMaxWidth / footerLogoCanvas.width,
+          footerLogoMaxHeight / footerLogoCanvas.height,
+        );
+        const footerLogoWidth = footerLogoCanvas.width * footerLogoScale;
+        const footerLogoHeight = footerLogoCanvas.height * footerLogoScale;
+        pdf.addImage(
+          footerLogoData,
+          'PNG',
+          (pageWidth - footerLogoWidth) / 2,
+          pageHeight - footerHeight + ((footerHeight - footerLogoHeight) / 2),
+          footerLogoWidth,
+          footerLogoHeight,
+        );
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8);
+        pdf.text(`Sayfa ${pageNumber} / ${pageCount}`, pageWidth - horizontalMargin, pageHeight - (footerHeight / 2) + 1, { align: 'right' });
       }
-      pdf.save(`${student.firstName}_${student.lastName}_Basvuru_Raporu.pdf`);
+      const reportFileDate = new Intl.DateTimeFormat('tr-TR').format(new Date());
+      const safeFilePart = (value: string) => value
+        .trim()
+        .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+        .replace(/_+/g, '_');
+      pdf.save(`${safeFilePart(student.firstName)}_${safeFilePart(student.lastName)}_Basvuru_Raporu_${reportFileDate}.pdf`);
     } catch (error) {
       console.error('Başvuru raporu oluşturulamadı.', error);
       alert('Başvuru raporu oluşturulurken bir hata oluştu.');
@@ -3755,15 +3880,15 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   };
 
   const renderInterestedProgramsCard = () => (
-    <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+    <div className="relative min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1.5 shadow-sm print:border print:border-slate-300 print:shadow-none">
+        <div className="flex min-w-0 items-center gap-2">
             <div className="flex shrink-0 items-center gap-2">
-                <BookOpen className="w-5 h-5 text-indigo-600 print:text-black" />
-                <h3 className="font-bold text-slate-800">İlgilendiği Programlar</h3>
+                <BookOpen className="h-4 w-4 text-indigo-600 print:text-black" />
+                <h3 className="whitespace-nowrap text-xs font-bold text-slate-800">İlgilendiği Programlar</h3>
                 <button
                     type="button"
                     onClick={() => setShowProgramAddForm(prev => !prev)}
-                    className="ml-1 inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm transition-colors hover:bg-indigo-700 print:hidden"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600 text-white shadow-sm transition-colors hover:bg-indigo-700 print:hidden"
                     title="Program tanımları"
                     aria-label="Program tanımlarını aç veya kapat"
                 >
@@ -3772,30 +3897,30 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
             </div>
 
             {(student.targetPrograms || []).length > 0 && (
-            <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
                 {(student.targetPrograms || []).map((program, index) => {
                     const logo = getProgramLogo(program);
                     const ProgramLogoIcon = logo.Icon;
 
                     return (
-                    <div key={`${program}-${index}`} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 print:border-slate-300 print:bg-white">
-                        <div className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${logo.bg} ${logo.color} ${logo.border} shadow-sm print:bg-white`}>
-                            <ProgramLogoIcon className="h-3.5 w-3.5" />
+                    <div key={`${program}-${index}`} className="flex min-w-[108px] max-w-[150px] items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 print:border-slate-300 print:bg-white">
+                        <div className={`relative flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${logo.bg} ${logo.color} ${logo.border} shadow-sm print:bg-white`}>
+                            <ProgramLogoIcon className="h-3 w-3" />
                             {logo.withStar && (
                                 <Star className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-white fill-amber-400 p-0.5 text-amber-400 shadow-sm" />
                             )}
                         </div>
                         <div className="min-w-0">
-                            <p className="break-words text-xs font-semibold text-slate-800">{program}</p>
+                            <p className="truncate text-[11px] font-semibold text-slate-800" title={program}>{program}</p>
                         </div>
                         <button
                             type="button"
                             onClick={() => handleRemoveTargetProgram(program)}
                             disabled={isSavingTargetProgram}
-                            className="ml-auto rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50 print:hidden"
+                            className="ml-auto rounded p-0.5 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50 print:hidden"
                             title="Programı kaldır"
                         >
-                            <X className="h-4 w-4" />
+                            <X className="h-3 w-3" />
                         </button>
                     </div>
                     );
@@ -3804,7 +3929,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
             )}
         </div>
 
-        {showProgramAddForm && <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-3 print:hidden">
+        {showProgramAddForm && <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-[min(720px,90vw)] rounded-2xl border border-slate-200 bg-slate-50 p-3 shadow-xl print:hidden">
             <div className="mb-3 flex items-center justify-between gap-3">
                 <p className="text-xs font-black uppercase tracking-widest text-slate-500">Program Tanımları</p>
                 <span className="text-[10px] font-bold text-slate-400">{(student.targetPrograms || []).length}/3 seçili</span>
@@ -3844,86 +3969,28 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   );
 
   const renderCitizenshipCard = () => (
-    <div>
-        <div className="space-y-3">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-                <div className="flex items-start justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                        <span className="font-bold text-slate-700">Doğum Tarihi:</span>
-                        <span className="text-slate-700">{formatBirthDate(student.dob)}</span>
-                        {studentAge !== null && (
-                            <span className="rounded-full bg-indigo-100 px-2.5 py-1 text-xs font-bold text-indigo-700">
-                                Yaşı: {studentAge}
-                            </span>
-                        )}
-                    </div>
-                    <button
-                        onClick={() => openEditModal('citizenship')}
-                        className="-my-1 shrink-0 rounded-lg p-2 text-slate-400 transition-all hover:bg-slate-100 hover:text-indigo-600 print:hidden"
-                        title="Düzenle"
-                    >
-                        <Edit2 className="h-4 w-4" />
-                    </button>
-                </div>
-                {studentAge !== null && studentAge < 18 && (
-                    <div className="mt-2 flex items-center gap-2 text-xs font-bold text-amber-700">
-                        <AlertTriangle className="h-4 w-4" />
-                        Guardian Ayarlanmalı
-                    </div>
-                )}
+    <div className="flex min-h-[156px] h-full flex-col rounded-2xl border border-sky-200 bg-sky-50/70 p-5 shadow-sm print:border-slate-300 print:bg-white">
+        <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+                <Flag className="h-5 w-5 text-sky-600" />
+                <h3 className="font-bold text-slate-800">Pasaport Bilgileri</h3>
             </div>
-
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
-                <div className={`grid min-w-0 flex-1 grid-cols-1 gap-3 ${(hasForeignCitizenship || citizenshipInfo?.hasResidencePermit) ? 'sm:grid-cols-2' : ''}`}>
-                    <div className={`flex min-h-9 items-center justify-center rounded-lg px-3 py-2 text-center text-xs font-bold text-white shadow-sm ${citizenshipInfo?.isTurkishCitizen === false ? 'bg-blue-700' : hasGreenPassport ? 'bg-emerald-800' : citizenshipInfo?.hasBlackPassport ? 'bg-slate-950' : 'bg-[#7a1831]'}`}>
-                        {citizenshipInfo?.isTurkishCitizen === false ? 'TC Vatandaşı Değil' : hasGreenPassport ? 'Yeşil Pasaport' : citizenshipInfo?.hasBlackPassport ? 'Siyah Pasaport' : 'Bordo Pasaport'}
-                    </div>
-                    {(hasForeignCitizenship || citizenshipInfo?.hasResidencePermit) && (
-                        <div className="flex min-h-12 flex-col justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-xs text-white shadow-sm">
-                            {hasForeignCitizenship && (
-                                <div>
-                                    <p className="font-bold">Yabancı Vatandaşlık</p>
-                                    <p className="mt-0.5 text-[10px] font-medium text-blue-100">{foreignCitizenshipNote || 'Not belirtilmedi'}</p>
-                                </div>
-                            )}
-                            {citizenshipInfo?.hasResidencePermit && (
-                                <div className={hasForeignCitizenship ? 'border-t border-blue-500 pt-2' : ''}>
-                                    <p className="font-bold">Oturum İzni</p>
-                                    <p className="mt-0.5 text-[10px] font-medium text-blue-100">{citizenshipInfo.residencePermitNote || 'Not belirtilmedi'}</p>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </div>
-
-                <div className="flex sm:w-44 print:hidden">
-                    {studentDocuments.some(document => document.status !== 'archived' && document.documentTypeId === documentTypes.find(type => type.englishName.toLocaleLowerCase('tr-TR') === 'passport')?.id) ? (
-                        <button
-                             onClick={() => setActiveTab('application')}
-                            className="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 shadow-sm transition-colors hover:bg-emerald-100"
-                        >
-                            <FileCheck className="w-4 h-4" />
-                            Pasaport Yüklendi
-                        </button>
-                    ) : (
-                        <button
-                             onClick={() => setActiveTab('application')}
-                            className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-indigo-600 shadow-sm transition-colors hover:bg-slate-50"
-                        >
-                            <FileDown className="w-4 h-4 text-slate-400" />
-                            Pasaport Yükle
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            {citizenshipInfo?.notes && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-600">
-                    <span className="font-bold text-slate-700">Not:</span> {citizenshipInfo.notes}
-                </div>
-            )}
-
+            <button onClick={() => openEditModal('citizenship')} className="rounded-lg p-1.5 text-sky-500 transition hover:bg-white/70 hover:text-sky-700 print:hidden" title="Düzenle">
+                <Edit2 className="h-4 w-4" />
+            </button>
         </div>
+        <div className="mt-4 flex flex-1 items-center gap-3">
+            <div className={`flex h-12 min-w-[112px] items-center justify-center rounded-xl px-3 text-center text-xs font-bold text-white shadow-sm ${citizenshipInfo?.isTurkishCitizen === false ? 'bg-blue-700' : hasGreenPassport ? 'bg-emerald-800' : citizenshipInfo?.hasBlackPassport ? 'bg-slate-950' : 'bg-[#7a1831]'}`}>
+                {citizenshipInfo?.isTurkishCitizen === false ? 'TC Vatandaşı Değil' : hasGreenPassport ? 'Yeşil Pasaport' : citizenshipInfo?.hasBlackPassport ? 'Siyah Pasaport' : 'Bordo Pasaport'}
+            </div>
+            <div className="min-w-0 flex-1 text-xs text-slate-600">
+                <p><span className="font-bold text-slate-700">Doğum:</span> {formatBirthDate(student.dob)}{studentAge !== null ? ` (${studentAge})` : ''}</p>
+                {hasForeignCitizenship && <p className="mt-1 truncate" title={foreignCitizenshipNote}><span className="font-bold text-blue-700">Yabancı vatandaşlık:</span> {foreignCitizenshipNote || 'Var'}</p>}
+                {citizenshipInfo?.hasResidencePermit && <p className="mt-1 truncate" title={citizenshipInfo.residencePermitNote}><span className="font-bold text-blue-700">Oturum izni:</span> {citizenshipInfo.residencePermitNote || 'Var'}</p>}
+            </div>
+        </div>
+        {studentAge !== null && studentAge < 18 && <p className="mt-2 text-[10px] font-bold text-amber-700">Guardian Ayarlanmalı</p>}
+        {citizenshipInfo?.notes && <p className="mt-2 truncate text-[10px] text-slate-500" title={citizenshipInfo.notes}>Not: {citizenshipInfo.notes}</p>}
     </div>
   );
 
@@ -3994,18 +4061,17 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
       `}</style>
       
       {/* Compact Header */}
-      <div className="border-b border-slate-200 pb-4 print:border-none">
-        <div className="flex min-h-[208px] w-full flex-wrap items-center gap-3 rounded-2xl border border-indigo-900/60 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 px-3 py-3 shadow-sm print:border-slate-300 print:bg-white">
-          <button onClick={onBack} className="shrink-0 rounded-full p-2 text-slate-300 transition-colors hover:bg-white/10 hover:text-white print:hidden">
-            <ArrowLeft className="h-5 w-5" />
-          </button>
-          <div className="min-w-0 flex-1 overflow-x-auto px-1">
-            <div className="grid min-w-[1100px] grid-cols-[360px_1px_130px_1px_minmax(220px,1fr)_1px_308px] items-center gap-x-3 gap-y-3 text-[13px] text-slate-300 print:text-slate-600">
-                <div className="flex min-w-0 items-center gap-2">
-                    <h2 className="truncate text-2xl font-bold text-white print:text-slate-800">{student.firstName} {student.lastName}</h2>
+      <div className="border-b border-slate-200 pb-2 print:border-none">
+        <div className="w-full overflow-x-auto rounded-xl border border-indigo-900/60 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 px-3 py-2 shadow-sm print:border-slate-300 print:bg-white">
+            <div className="grid min-w-[1180px] grid-cols-[260px_1px_125px_1px_minmax(210px,1fr)_1px_500px] items-center gap-x-2 text-[12px] text-slate-300 print:text-slate-600">
+                <div className="flex min-w-0 items-center gap-1.5">
+                    <button onClick={onBack} className="shrink-0 rounded-full p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white print:hidden">
+                        <ArrowLeft className="h-4 w-4" />
+                    </button>
+                    <h2 className="truncate text-lg font-bold text-white print:text-slate-800">{student.firstName} {student.lastName}</h2>
                     <button
                         onClick={() => openEditModal('contact')}
-                        className="flex shrink-0 items-center justify-center rounded-lg p-2 text-slate-400 transition-all hover:bg-white/10 hover:text-white print:hover:bg-slate-100 print:hover:text-indigo-600"
+                        className="flex shrink-0 items-center justify-center rounded-md p-1.5 text-slate-400 transition-all hover:bg-white/10 hover:text-white print:hover:bg-slate-100 print:hover:text-indigo-600"
                         title="Düzenle"
                     >
                         <Edit2 className="h-4 w-4" />
@@ -4021,8 +4087,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                     <Mail className="h-4 w-4 shrink-0 text-slate-400" />
                     <span className="truncate">{student.email || '-'}</span>
                 </span>
-                <span className="h-12 w-px bg-white/15 print:hidden" />
-                <StudentAssignmentEditor
+                 <span className="h-5 w-px bg-white/15 print:hidden" />
+                 <StudentAssignmentEditor
                   studentId={student.id}
                   branchId={student.branchId}
                   assignedUserId={student.assignedUserId}
@@ -4030,115 +4096,149 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                   onAssigned={assignment => setStudent(previous => ({ ...previous, ...assignment }))}
                 />
 
-                {student.parentInfo?.fullName && (
-                    <>
-                        <div className="col-start-1 flex min-w-0 items-center gap-2 font-medium">
-                            <User className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-                            <span className="shrink-0 rounded-md bg-indigo-400/15 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200 print:bg-indigo-50 print:text-indigo-600">
-                                {student.parentInfo.relationship || 'Veli'}
-                            </span>
-                            <span className="truncate text-slate-100 print:text-slate-800">{student.parentInfo.fullName}</span>
+            </div>
+            {(student.parentInfo?.fullName || student.parent2Info?.fullName) && (
+                <div className="mt-2 flex min-w-[1180px] items-center gap-5 border-t border-white/10 pt-2 text-[11px] text-slate-200 print:border-slate-200 print:text-slate-700">
+                    {[student.parentInfo, student.parent2Info].map((parent, index) => parent?.fullName ? (
+                        <div key={index} className="flex min-w-0 items-center gap-2">
+                            <Users className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
+                            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-indigo-200 print:bg-indigo-50 print:text-indigo-600">Veli {index + 1}</span>
+                            <span className="font-semibold text-white print:text-slate-800">{parent.relationship || 'Veli'}: {parent.fullName}</span>
+                            {parent.phone && <span className="text-slate-300 print:text-slate-600">{formatPhone(parent.phone)}</span>}
+                            {parent.email && <span className="max-w-[220px] truncate text-slate-300 print:text-slate-600">{parent.email}</span>}
                         </div>
-                        <span className="h-5 w-px bg-white/15 print:bg-slate-200" />
-                        <span className="flex items-center gap-1 whitespace-nowrap font-medium">
-                            <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            {formatPhone(student.parentInfo.phone)}
-                        </span>
-                        <span className="h-5 w-px bg-white/15 print:bg-slate-200" />
-                        <span className="flex min-w-0 items-center gap-1 pl-6 font-medium">
-                            <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <span className="truncate">{student.parentInfo.email || '-'}</span>
-                        </span>
-                    </>
-                )}
-
-                {student.parent2Info?.fullName ? (
-                    <>
-                        <div className="col-start-1 flex min-w-0 items-center gap-2 font-medium">
-                            <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <span className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200 print:bg-slate-100 print:text-slate-500">
-                                {student.parent2Info.relationship || 'Veli'}
-                            </span>
-                            <span className="truncate text-slate-100 print:text-slate-800">{student.parent2Info.fullName}</span>
-                        </div>
-                        <span className="h-5 w-px bg-white/15 print:bg-slate-200" />
-                        <span className="flex items-center gap-1 whitespace-nowrap font-medium">
-                            <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            {formatPhone(student.parent2Info.phone)}
-                        </span>
-                        <span className="h-5 w-px bg-white/15 print:bg-slate-200" />
-                        <span className="flex min-w-0 items-center gap-1 pl-6 font-medium">
-                            <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <span className="truncate">{student.parent2Info.email || '-'}</span>
-                        </span>
-                    </>
-                ) : (
-                    <>
-                        <div aria-hidden="true" className="invisible col-start-1 flex h-5 min-w-0 items-center gap-2">İkinci veli</div>
-                        <span aria-hidden="true" className="invisible h-5 w-px" />
-                        <span aria-hidden="true" className="invisible h-5">Telefon</span>
-                        <span aria-hidden="true" className="invisible h-5 w-px" />
-                        <span aria-hidden="true" className="invisible h-5">E-posta</span>
-                    </>
-                )}
-           </div>
-          </div>
+                    ) : null)}
+                </div>
+            )}
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-6 border-b border-slate-200 print:hidden">
-        <div className="relative mb-2 shrink-0 self-start">
-          <select
-            value={currentStage}
-            onChange={(e) => handleStageChange(e.target.value as PipelineStage)}
-            className={`appearance-none cursor-pointer pl-3 pr-8 py-2 rounded-lg text-xs font-bold uppercase tracking-wider outline-none focus:ring-2 focus:ring-offset-1 transition-all shadow-sm border border-transparent hover:brightness-95 ${
-              currentStage === PipelineStage.STUDENT ? 'bg-emerald-100 text-emerald-700 focus:ring-emerald-500' :
-              currentStage === PipelineStage.ENROLLMENT ? 'bg-purple-100 text-purple-700 focus:ring-purple-500' :
-              currentStage === PipelineStage.NOT_INTERESTED ? 'bg-slate-200 text-slate-700 focus:ring-slate-500' :
-              'bg-indigo-100 text-indigo-700 focus:ring-indigo-500'
-            }`}
-          >
-            {Object.values(PipelineStage).map((stage) => (
-              <option key={stage} value={stage}>{stage}</option>
-            ))}
-          </select>
-          <ChevronDown className="w-3 h-3 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-50 text-current" />
-        </div>
-        {[
-          { id: 'profile', label: 'Profil', icon: User, visible: true },
-          { id: 'analysis', label: 'Analiz', icon: Sparkles, visible: currentStage === PipelineStage.ANALYSE || currentStage === PipelineStage.PROCESS },
-          { id: 'application', label: 'Başvurular', icon: Globe, visible: canViewDocuments },
-          { id: 'enrollment', label: 'Kabul & İşlem', icon: CheckCircle, visible: currentStage === PipelineStage.ENROLLMENT },
-          { id: 'visa', label: 'Vize', icon: CreditCard, visible: currentStage === PipelineStage.ENROLLMENT || currentStage === PipelineStage.STUDENT },
-          { id: 'accommodation', label: 'Konaklama', icon: BookOpen, visible: currentStage === PipelineStage.ENROLLMENT },
-        ].filter(t => t.visible).map((tab) => (
-            <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                className={`pb-3 flex items-center gap-2 text-sm font-medium border-b-2 transition-colors ${
-                    activeTab === tab.id 
-                    ? 'border-indigo-600 text-indigo-600' 
-                    : 'border-transparent text-slate-500 hover:text-slate-700'
+      <div className="flex flex-wrap items-stretch gap-3 border-b border-slate-200 pb-2 print:hidden">
+        {renderInterestedProgramsCard()}
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 shadow-sm">
+            <div className="relative shrink-0">
+              <select
+                value={currentStage}
+                onChange={(e) => handleStageChange(e.target.value as PipelineStage)}
+                className={`h-7 appearance-none cursor-pointer rounded-md border border-transparent py-1 pl-2.5 pr-7 text-[11px] font-bold uppercase tracking-wider outline-none transition-all hover:brightness-95 ${
+                  currentStage === PipelineStage.STUDENT ? 'bg-emerald-100 text-emerald-700 focus:ring-emerald-500' :
+                  currentStage === PipelineStage.ENROLLMENT ? 'bg-purple-100 text-purple-700 focus:ring-purple-500' :
+                  currentStage === PipelineStage.NOT_INTERESTED ? 'bg-slate-200 text-slate-700 focus:ring-slate-500' :
+                  'bg-indigo-100 text-indigo-700 focus:ring-indigo-500'
                 }`}
-            >
-                <tab.icon className="w-4 h-4" />
-                {tab.label}
-            </button>
-        ))}
+              >
+                {Object.values(PipelineStage).map((stage) => <option key={stage} value={stage}>{stage}</option>)}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 opacity-50" />
+            </div>
+            {[
+              { id: 'profile', label: 'Profil', icon: User, visible: true },
+              { id: 'analysis', label: 'Analiz', icon: Sparkles, visible: currentStage === PipelineStage.ANALYSE || currentStage === PipelineStage.PROCESS },
+              { id: 'application', label: 'Başvurular', icon: Globe, visible: canViewDocuments },
+              { id: 'enrollment', label: 'Kabul & İşlem', icon: CheckCircle, visible: currentStage === PipelineStage.ENROLLMENT },
+              { id: 'visa', label: 'Vize', icon: CreditCard, visible: currentStage === PipelineStage.ENROLLMENT || currentStage === PipelineStage.STUDENT },
+              { id: 'accommodation', label: 'Konaklama', icon: BookOpen, visible: currentStage === PipelineStage.ENROLLMENT },
+            ].filter(t => t.visible).map((tab) => (
+                <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id as any)}
+                    className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors ${activeTab === tab.id ? 'bg-indigo-100 text-indigo-700' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'}`}
+                >
+                    <tab.icon className="h-3.5 w-3.5" />
+                    {tab.label}
+                </button>
+            ))}
+        </div>
       </div>
 
       {/* Content Area */}
       <div id="student-printable-area" className="flex flex-1 flex-col overflow-y-auto pr-2 pb-10 student-content-area">
         {activeTab === 'profile' && (
-          <div className="space-y-6 animate-fade-in print:block print:space-y-6">
-            {renderInterestedProgramsCard()}
-
+          <div className="flex flex-col gap-4 animate-fade-in print:block print:space-y-6">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {shouldShowProfileBox('citizenship') && renderCitizenshipCard()}
+              <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setActiveTab('application')}
+                  onKeyDown={event => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setActiveTab('application');
+                      }
+                  }}
+                  className={`flex min-h-[156px] h-full cursor-pointer flex-col rounded-2xl border p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${getProgressBg(documentStatus.percentage)} print:border-slate-300 print:bg-white`}
+                  aria-label="Başvurular sayfasındaki belgelere git"
+              >
+                  <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                          <PieChart className={`h-5 w-5 ${getProgressColor(documentStatus.percentage).split(' ')[0]}`} />
+                          <h3 className="font-bold text-slate-800">Evrak Durumu</h3>
+                      </div>
+                      <span className={`text-lg font-bold ${getProgressColor(documentStatus.percentage).split(' ')[0]}`}>{documentStatus.percentage}%</span>
+                  </div>
+                  <div className="mt-auto">
+                      <div className="mb-3 flex items-center justify-between text-xs font-semibold text-slate-600">
+                          <span>{documentStatus.completed} tamamlandı</span>
+                          <span>{documentStatus.missing.length} eksik</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-white/60 print:border print:border-slate-200 print:bg-slate-100">
+                          <div className={`h-2 rounded-full transition-all duration-500 ${getProgressColor(documentStatus.percentage).split(' ')[1]} print:bg-slate-600`} style={{ width: `${documentStatus.percentage}%` }} />
+                      </div>
+                  </div>
+              </div>
+              {(() => {
+                  const application = student.applications?.find(item => item.isEnrollmentTarget) || student.applications?.[0];
+                  const university = application
+                      ? allUniversities.find((item: any) => item.name === application.universityName)
+                      : undefined;
+                  const statusClass = application?.status === 'Kabul'
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : application?.status === 'Red'
+                          ? 'bg-rose-100 text-rose-700'
+                          : application?.status === 'Şartlı Kabul'
+                              ? 'bg-amber-100 text-amber-700'
+                              : application?.status === 'Başvuru Aşamasında'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-indigo-100 text-indigo-700';
+                  return (
+                      <button
+                          type="button"
+                          onClick={() => setActiveTab('application')}
+                          className="flex min-h-[156px] h-full flex-col rounded-2xl border border-violet-200 bg-violet-50/70 p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md print:border-slate-300 print:bg-white"
+                      >
+                          <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2">
+                                  <GraduationCap className="h-5 w-5 text-violet-600" />
+                                  <h3 className="font-bold text-slate-800">Başvurular</h3>
+                              </div>
+                              <span className="rounded-full bg-white/70 px-2 py-0.5 text-[10px] font-bold text-violet-700">{student.applications?.length || 0}</span>
+                          </div>
+                          {application ? (
+                              <div className="mt-4 flex min-w-0 flex-1 items-center gap-3">
+                                  <div className="flex h-14 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-violet-100 bg-white p-1.5 shadow-sm">
+                                      {university?.logo ? <img src={university.logo} alt={`${application.universityName} logosu`} className="h-full w-full object-contain" /> : <GraduationCap className="h-7 w-7 text-violet-300" />}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                      <p className="truncate text-sm font-bold text-slate-800" title={application.universityName}>{application.universityName}</p>
+                                      <p className="mt-0.5 truncate text-xs text-slate-600" title={application.programName}>{application.programName}</p>
+                                      <span className={`mt-2 inline-flex rounded-full px-2 py-1 text-[10px] font-bold ${statusClass}`}>{getApplicationStatusLabel(application.status)}</span>
+                                  </div>
+                              </div>
+                          ) : (
+                              <div className="flex flex-1 items-center justify-center text-sm text-violet-500">Henüz okul başvurusu yok.</div>
+                          )}
+                      </button>
+                  );
+              })()}
+          </div>
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)] print:block print:space-y-6">
             
             <div className="min-w-0 space-y-6">
                  {/* Academic Info */}
-                  {shouldShowProfileBox('academic') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
+                 <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm print:border-slate-300 print:shadow-none">
+                  {shouldShowProfileBox('academic') && <div className="p-6">
                     <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
                             <GraduationCap className="w-5 h-5 text-indigo-600 print:text-black" />
@@ -4200,7 +4300,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                     </div>
                 </div>}
 
-                {shouldShowProfileBox('exams') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
+                {shouldShowProfileBox('exams') && <div className="border-t border-slate-100 p-6">
                     <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
                             <FileText className="w-5 h-5 text-indigo-600 print:text-black" />
@@ -4306,6 +4406,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                         <p className="text-sm text-slate-400 italic">Kayıtlı sınav bilgisi yok.</p>
                     )}
                 </div>}
+                </div>
 
                 {/* Preferences */}
                 {shouldShowProfileBox('preferences') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
@@ -4352,60 +4453,60 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                          </div>
                                      </div>
                                  )}
-                                 {(() => {
-                                     const decisionStatus = student.analysis?.preferences?.departmentDecisionStatus
-                                         || (student.analysis?.preferences?.isUndecidedAboutDepartment ? 'undecided' : undefined);
-                                     if (!decisionStatus) return null;
-
-                                     const decisionLabel = decisionStatus === 'undecided'
-                                         ? 'Bölüm Konusunda Kararsız'
-                                         : decisionStatus === 'exploring'
-                                             ? 'Farklı Bölüm Fikirlerini Araştırabilir'
-                                             : 'Bölüm Seçiminde Kararlı';
-
-                                     return (
-                                         <div className={`rounded-xl border p-3.5 text-sm ${decisionStatus === 'decided' ? 'border-blue-200 bg-blue-50 text-blue-900' : 'border-violet-200 bg-violet-50 text-violet-900'}`}>
-                                             <div className="flex items-center gap-2 font-bold">
-                                                 <Sparkles className={`h-4 w-4 ${decisionStatus === 'decided' ? 'text-blue-600' : 'text-violet-600'}`} />
-                                                 {decisionLabel}
-                                             </div>
-                                              <div className="mt-3 rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60">
-                                                  <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
-                                                  <p className="mt-1 text-base italic leading-relaxed text-amber-950">
-                                                      {decisionStatus === 'decided' ? DEPARTMENT_DECIDED_RECOMMENDATION : DEPARTMENT_COACHING_RECOMMENDATION}
-                                                  </p>
-                                             </div>
-                                         </div>
-                                     );
-                                 })()}
                              </div>
                          </div>
                          <div>
                               <label className="block text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Ülke Tercihleri</label>
-                               <div className="grid grid-cols-1 gap-2.5">
-                                 {[1, 2, 3].map(index => {
-                                     const country = (student.analysis?.preferences as any)?.[`country${index}`] as string | undefined;
-                                     if (!country) return null;
+                              <div className="grid grid-cols-1 gap-2.5">
+                                  {[1, 2, 3].map(index => {
+                                      const country = (student.analysis?.preferences as any)?.[`country${index}`] as string | undefined;
+                                      if (!country) return null;
 
-                                     return (
-                                         <div key={index} className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm text-slate-700 shadow-sm print:border-slate-300 print:shadow-none">
-                                             <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-slate-50">
-                                                 {getCountryCode(country) ? (
-                                                     <img src={`https://flagcdn.com/w40/${getCountryCode(country)}.png`} className="h-full w-full object-cover" alt={country} />
-                                                 ) : (
-                                                     <span className="text-xl">{getFlagEmoji(country)}</span>
-                                                 )}
-                                             </div>
-                                             <div className="min-w-0 flex-1">
-                                                 <span className="block text-[10px] font-bold uppercase text-slate-400">{index}. Ülke</span>
-                                                 <span className="block truncate font-bold">{country}</span>
-                                             </div>
-                                         </div>
-                                     );
-                                 })}
-                                 {!student.analysis?.preferences?.country1 && <p className="text-xs text-slate-400 italic">Ülke tercihi girilmedi.</p>}
-                               </div>
+                                      return (
+                                          <div key={index} className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm text-slate-700 shadow-sm print:border-slate-300 print:shadow-none">
+                                              <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-slate-50">
+                                                  {getCountryCode(country) ? (
+                                                      <img src={`https://flagcdn.com/w40/${getCountryCode(country)}.png`} className="h-full w-full object-cover" alt={country} />
+                                                  ) : (
+                                                      <span className="text-xl">{getFlagEmoji(country)}</span>
+                                                  )}
+                                              </div>
+                                              <div className="min-w-0 flex-1">
+                                                  <span className="block text-[10px] font-bold uppercase text-slate-400">{index}. Ülke</span>
+                                                  <span className="block truncate font-bold">{country}</span>
+                                              </div>
+                                          </div>
+                                      );
+                                  })}
+                                  {!student.analysis?.preferences?.country1 && <p className="text-xs text-slate-400 italic">Ülke tercihi girilmedi.</p>}
+                              </div>
                          </div>
+                         {(() => {
+                             const decisionStatus = student.analysis?.preferences?.departmentDecisionStatus
+                                 || (student.analysis?.preferences?.isUndecidedAboutDepartment ? 'undecided' : undefined);
+                             if (!decisionStatus) return null;
+
+                             const decisionLabel = decisionStatus === 'undecided'
+                                 ? 'Bölüm Konusunda Kararsız'
+                                 : decisionStatus === 'exploring'
+                                     ? 'Farklı Bölüm Fikirlerini Araştırabilir'
+                                     : 'Bölüm Seçiminde Kararlı';
+
+                             return (
+                                 <div className={`rounded-xl border p-3.5 text-sm md:col-span-2 ${decisionStatus === 'decided' ? 'border-blue-200 bg-blue-50 text-blue-900' : 'border-violet-200 bg-violet-50 text-violet-900'}`}>
+                                     <div className="flex items-center gap-2 font-bold">
+                                         <Sparkles className={`h-4 w-4 ${decisionStatus === 'decided' ? 'text-blue-600' : 'text-violet-600'}`} />
+                                         {decisionLabel}
+                                     </div>
+                                     <div className="mt-3 w-full rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-md shadow-yellow-200/60">
+                                         <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
+                                         <p className="mt-1 text-base italic leading-relaxed text-amber-950">
+                                             {decisionStatus === 'decided' ? DEPARTMENT_DECIDED_RECOMMENDATION : DEPARTMENT_COACHING_RECOMMENDATION}
+                                         </p>
+                                     </div>
+                                 </div>
+                             );
+                         })()}
                     </div>
                     {shouldShowProfileBox('budget') && (
                         <div className="mt-6 flex items-center justify-between gap-4 border-t border-slate-100 pt-4">
@@ -4458,37 +4559,6 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
             </div>
 
             <div className="min-w-0 space-y-6 print:mt-6">
-                {(currentStage === PipelineStage.PROCESS || currentStage === PipelineStage.ENROLLMENT) && (
-                    <div
-                        role="button"
-                        tabIndex={0}
-                         onClick={() => setActiveTab('application')}
-                        onKeyDown={(event) => {
-                            if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault();
-                                 setActiveTab('application');
-                            }
-                        }}
-                        className={`cursor-pointer p-6 rounded-2xl border shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${getProgressBg(documentStatus.percentage)} print:border-slate-300 print:bg-white`}
-                         aria-label="Başvurular sayfasındaki belgelere git"
-                    >
-                        <div className="flex items-center justify-between mb-4">
-                            <div className="flex items-center gap-2">
-                                    <PieChart className={`w-5 h-5 ${getProgressColor(documentStatus.percentage).split(' ')[0]}`} />
-                                    <h3 className="font-bold text-slate-800">Evrak Durumu</h3>
-                            </div>
-                            <span className={`text-lg font-bold ${getProgressColor(documentStatus.percentage).split(' ')[0]}`}>
-                                {documentStatus.percentage}%
-                            </span>
-                        </div>
-                        <div className="w-full bg-white/50 rounded-full h-2 mb-4 overflow-hidden print:bg-slate-100 print:border print:border-slate-200">
-                            <div className={`h-2 rounded-full transition-all duration-500 ${getProgressColor(documentStatus.percentage).split(' ')[1]} print:bg-slate-600`} style={{width: `${documentStatus.percentage}%`}}></div>
-                        </div>
-                    </div>
-                )}
-
-
-
                  {shouldShowProfileBox('language') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                      <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-2">
@@ -4612,11 +4682,6 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
             </div>
 
             <div className="min-w-0 space-y-6 lg:col-span-2 xl:col-span-1 print:mt-6">
-                 {shouldShowProfileBox('citizenship') && renderCitizenshipCard()}
-
-
-
-
                 {/* Social Activities */}
                 {shouldShowProfileBox('social') && <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none">
                     <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
@@ -4645,21 +4710,21 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
 
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:border-slate-300 print:shadow-none">
-            <div className="mb-4 flex flex-col gap-3 border-b border-slate-100 pb-3 lg:flex-row lg:items-end lg:justify-between">
+          <div className="order-first rounded-xl border border-slate-200 bg-white p-3 shadow-sm print:border-slate-300 print:shadow-none">
+            <div className="mb-2 flex flex-col gap-2 border-b border-slate-100 pb-2 lg:flex-row lg:items-center lg:justify-between">
               <div className="flex items-center gap-2">
                 <MessageSquare className="h-5 w-5 text-indigo-600 print:text-black" />
                 <h3 className="font-bold text-slate-800">Notlar</h3>
               </div>
-              <div className="flex flex-wrap items-end gap-2 print:hidden">
-                <label className="flex flex-col gap-1 text-xs font-bold text-slate-500">
-                  <span className="flex items-center gap-1.5"><Calendar className="h-3.5 w-3.5 text-indigo-500" /> Hatırlatma Tarihi</span>
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-500">
+                  <span className="flex items-center gap-1.5 whitespace-nowrap"><Calendar className="h-3.5 w-3.5 text-indigo-500" /> Hatırlatma Tarihi</span>
                   <input
                     type="date"
                     value={reminderDateInput}
                     onChange={(event) => setReminderDateInput(event.target.value)}
                     disabled={isSavingReminderDate}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-sm font-semibold text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-wait disabled:opacity-60"
+                    className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-sm font-semibold text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-wait disabled:opacity-60"
                   />
                 </label>
                 <button
@@ -4682,14 +4747,14 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
               </div>
             </div>
 
-            <div className="mb-4 print:hidden">
+            <div className="mb-2 print:hidden">
               <textarea
                 value={newProfileNote}
                 onChange={(event) => setNewProfileNote(event.target.value)}
-                rows={2}
+                rows={1}
                 maxLength={2000}
                 disabled={isSavingProfileNote}
-                className="w-full resize-none rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-wait disabled:opacity-60"
+                className="w-full resize-none rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-800 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-wait disabled:opacity-60"
                 placeholder="Yeni bir not ekleyin..."
               />
             </div>
@@ -4699,9 +4764,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-500" /> Notlar yükleniyor...
               </div>
             ) : profileNotes.length > 0 ? (
-              <div className="space-y-2.5">
+              <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
                 {profileNotes.map(note => (
-                  <div key={note.id} className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 print:bg-white">
+                  <div key={note.id} className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 print:bg-white">
                     <button
                       type="button"
                       onClick={() => void handleSetProfileNoteCompleted(note.id, note.completed ? false : true)}
@@ -4980,7 +5045,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                          <div className="grid gap-4 md:grid-cols-3">
                              <label className="space-y-1.5 text-xs font-bold text-slate-600">
                                  Ülke
-                                 <select value={newApp.country || ''} onChange={event => setNewApp({ ...newApp, country: event.target.value, universityName: '', programName: '' })} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-700 outline-none focus:border-indigo-400">
+                                 <select value={newApp.country || ''} onChange={event => setNewApp({ ...newApp, country: event.target.value, universityName: '', programName: '', programLink: '' })} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-700 outline-none focus:border-indigo-400">
                                      <option value="">Ülke seçin</option>
                                      {applicationCountries.map(country => <option key={String(country)} value={String(country)}>{String(country)}</option>)}
                                  </select>
@@ -4994,7 +5059,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                       placeholder="Üniversite seçin"
                                       searchPlaceholder="Üniversite ara..."
                                       emptyMessage="Üniversite bulunamadı."
-                                      onChange={universityName => setNewApp({ ...newApp, universityName, programName: '' })}
+                                      onChange={universityName => setNewApp({ ...newApp, universityName, programName: '', programLink: '' })}
                                   />
                               </div>
                               <div className="space-y-1.5 text-xs font-bold text-slate-600">
@@ -5006,7 +5071,10 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                       placeholder="Bölüm seçin"
                                       searchPlaceholder="Bölüm ara..."
                                       emptyMessage="Bölüm bulunamadı."
-                                      onChange={programName => setNewApp({ ...newApp, programName })}
+                                      onChange={programName => {
+                                          const program = applicationPrograms.find((item: any) => item.name === programName);
+                                          setNewApp({ ...newApp, programName, programLink: program?.link || '' });
+                                      }}
                                   />
                               </div>
                          </div>
@@ -5023,6 +5091,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                         const statusOption = APPLICATION_STATUS_OPTIONS.find(option => option.value === app.status) || APPLICATION_STATUS_OPTIONS[0];
                         const StatusIcon = statusOption.Icon;
                         const applicationUniversity = allUniversities.find((university: any) => university.name === app.universityName);
+                        const applicationProgram = (applicationUniversity?.programs || []).find((program: any) => program.name === app.programName);
+                        const applicationProgramLink = app.programLink || applicationProgram?.link;
                         const applicationCountry = allCountriesData.find(country => country.name === app.country);
                         const applicationCountryCode = app.country ? getCountryCode(app.country) : '';
                         return (
@@ -5057,14 +5127,26 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                         </div>
                                         <div className="min-w-0">
                                             <h4 className="font-bold text-slate-900">{app.universityName}</h4>
-                                            <p className={`text-sm ${app.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{app.programName}</p>
+                                            {applicationProgramLink ? (
+                                                <a
+                                                    href={applicationProgramLink}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className={`inline-flex items-start gap-1.5 text-sm transition hover:text-indigo-600 hover:underline ${app.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}
+                                                >
+                                                    {app.programName}
+                                                    <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                                </a>
+                                            ) : (
+                                                <p className={`text-sm ${app.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{app.programName}</p>
+                                            )}
                                         </div>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2">
                                         <div className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 ${statusOption.badgeClass}`}>
                                             <StatusIcon className="h-4 w-4" />
                                             <select value={app.status} onChange={event => void updateAppStatus(app.id, event.target.value as ApplicationStatus)} className="bg-transparent text-xs font-bold outline-none">
-                                                {APPLICATION_STATUS_OPTIONS.map(option => <option key={option.value} value={option.value} className="bg-white text-slate-900">{option.value}</option>)}
+                                                 {APPLICATION_STATUS_OPTIONS.map(option => <option key={option.value} value={option.value} className="bg-white text-slate-900">{option.label}</option>)}
                                             </select>
                                         </div>
                                         {(app.status === 'Kabul' || app.status === 'Şartlı Kabul') && (
@@ -5084,12 +5166,11 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                 </div>
                                 <div className="mt-4 flex-1 border-t border-slate-100 pt-4">
                                     <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
-                                    {(app.notes || (app.noteItems?.length || 0) > 0) && (
-                                        <ul className="mb-3 space-y-2">
-                                            {app.notes && <li className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700"><span className="mt-1 text-indigo-500">•</span><span className="flex-1 whitespace-pre-wrap">{app.notes}</span><button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteLegacyApplicationNote(app.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button></li>}
-                                            {(app.noteItems || []).map(note => <li key={note.id} className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700"><span className="mt-1 text-indigo-500">•</span><span className="flex-1 whitespace-pre-wrap">{note.text}</span><button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteApplicationNote(app.id, note.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button></li>)}
-                                        </ul>
-                                    )}
+                                    <ul className="mb-3 space-y-2">
+                                        {app.notes && <li className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700"><span className="mt-1 text-indigo-500">•</span><span className="flex-1 whitespace-pre-wrap">{app.notes}</span><button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteLegacyApplicationNote(app.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button></li>}
+                                        {(app.noteItems || []).map(note => <li key={note.id} className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700"><span className="mt-1 text-indigo-500">•</span><span className="flex-1 whitespace-pre-wrap">{note.text}</span><button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteApplicationNote(app.id, note.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button></li>)}
+                                        {!app.notes && !(app.noteItems?.length) && <li className="rounded-lg border border-dashed border-slate-200 px-3 py-2 text-sm text-slate-400">Henüz başvuru notu eklenmedi.</li>}
+                                    </ul>
                                     <div className="flex gap-2">
                                         <input value={applicationNoteInputs[app.id] || ''} onChange={event => setApplicationNoteInputs(previous => ({ ...previous, [app.id]: event.target.value }))} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void addApplicationNote(app.id); } }} placeholder="Yeni not yazın..." className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
                                         <button type="button" disabled={!applicationNoteInputs[app.id]?.trim() || savingApplicationNoteId !== null} onClick={() => void addApplicationNote(app.id)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">{savingApplicationNoteId === app.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Not Ekle</button>
@@ -5136,20 +5217,29 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                  )}
 
                  <div aria-hidden="true" className="pointer-events-none fixed left-[-10000px] top-0 w-[1000px]">
-                     <div ref={applicationReportRef} className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                          <div className="flex items-end justify-between gap-4 border-b border-slate-200 pb-4">
-                              <div>
-                                  <p className="text-xs font-black uppercase tracking-widest text-indigo-600">Başvuru Raporu</p>
-                                  <h2 className="mt-1 text-2xl font-black text-slate-900">{student.firstName} {student.lastName}</h2>
-                              </div>
-                              <div className="shrink-0 text-right">
-                                  <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Rapor Tarihi</p>
-                                  <p className="mt-1 text-sm font-bold text-slate-700">{new Intl.DateTimeFormat('tr-TR').format(new Date())}</p>
-                              </div>
-                          </div>
+                      <div ref={applicationReportRef} className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                           <div
+                               data-application-report-page-header="true"
+                               className="flex items-end justify-between gap-4 border-b border-slate-200 pb-4"
+                           >
+                               <div>
+                                   <p className="text-xs font-black uppercase tracking-widest text-indigo-600">Başvuru Raporu</p>
+                                   <h2 className="mt-1 text-2xl font-black text-slate-900">{student.firstName} {student.lastName}</h2>
+                               </div>
+                               <div className="shrink-0 text-right">
+                                   <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Rapor Tarihi</p>
+                                   <p className="mt-1 text-sm font-bold text-slate-700">{new Intl.DateTimeFormat('tr-TR').format(new Date())}</p>
+                               </div>
+                           </div>
 
-                          <section>
-                              <div className="mb-3 flex items-center gap-2">
+                           <section>
+                               <div
+                                   data-application-report-block="true"
+                                   data-application-report-block-id="application-report-applications-heading"
+                                   data-application-report-gap-mm="6"
+                                   data-application-report-keep-with-next="true"
+                                   className="mb-3 flex items-center gap-2"
+                               >
                                   <GraduationCap className="h-5 w-5 text-indigo-600" />
                                   <h4 className="text-sm font-black uppercase tracking-widest text-indigo-800">Okul Başvuruları</h4>
                               </div>
@@ -5160,7 +5250,13 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                       const countryCode = application.country ? getCountryCode(application.country) : '';
                                       const hasNotes = Boolean(application.notes || application.noteItems?.length);
                                       return (
-                                          <div key={application.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                                           <div
+                                               key={application.id}
+                                               data-application-report-block="true"
+                                               data-application-report-block-id={`application-report-application-${application.id}`}
+                                               data-application-report-gap-mm="3"
+                                               className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                                           >
                                               <div className="flex items-center justify-between gap-4">
                                                   <div className="flex min-w-0 items-center gap-4">
                                                       <div className="flex shrink-0 items-center gap-2">
@@ -5186,34 +5282,49 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                                           <p className={`text-sm ${application.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{application.programName}</p>
                                                       </div>
                                                   </div>
-                                                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-black ${application.status === 'Kabul' ? 'bg-emerald-100 text-emerald-700' : application.status === 'Red' ? 'bg-rose-100 text-rose-700' : application.status === 'Şartlı Kabul' ? 'bg-amber-100 text-amber-700' : 'bg-indigo-100 text-indigo-700'}`}>
-                                                      {application.status}
+                                                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-black ${application.status === 'Kabul' ? 'bg-emerald-100 text-emerald-700' : application.status === 'Red' ? 'bg-rose-100 text-rose-700' : application.status === 'Şartlı Kabul' ? 'bg-amber-100 text-amber-700' : application.status === 'Başvuru Aşamasında' ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-700'}`}>
+                                                      {getApplicationStatusLabel(application.status)}
                                                   </span>
                                               </div>
-                                              {hasNotes && (
-                                                  <div className="mt-4 border-t border-slate-100 pt-3">
-                                                      <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
-                                                      <ul className="space-y-1.5 text-sm text-slate-700">
-                                                          {application.notes && <li className="whitespace-pre-wrap">• {application.notes}</li>}
-                                                          {(application.noteItems || []).map(note => <li key={note.id} className="whitespace-pre-wrap">• {note.text}</li>)}
-                                                      </ul>
-                                                  </div>
-                                              )}
+                                              <div className="mt-4 border-t border-slate-100 pt-3">
+                                                  <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
+                                                  <ul className="space-y-1.5 text-sm text-slate-700">
+                                                      {application.notes && <li className="whitespace-pre-wrap">• {application.notes}</li>}
+                                                      {(application.noteItems || []).map(note => <li key={note.id} className="whitespace-pre-wrap">• {note.text}</li>)}
+                                                      {!hasNotes && <li className="text-slate-400">Henüz başvuru notu eklenmedi.</li>}
+                                                  </ul>
+                                              </div>
                                           </div>
                                       );
                                   })}
                                   {(!student.applications || student.applications.length === 0) && (
-                                      <p className="rounded-xl border border-dashed border-slate-200 p-4 text-sm text-slate-500">Henüz başvuru yapılan okul bulunmuyor.</p>
+                                      <p
+                                          data-application-report-block="true"
+                                          data-application-report-block-id="application-report-empty-applications"
+                                          data-application-report-gap-mm="3"
+                                          className="rounded-xl border border-dashed border-slate-200 p-4 text-sm text-slate-500"
+                                      >Henüz başvuru yapılan okul bulunmuyor.</p>
                                   )}
                               </div>
                           </section>
 
                           <section>
-                             <div className="mb-3 flex items-center gap-2">
+                             <div
+                                 data-application-report-block="true"
+                                 data-application-report-block-id="application-report-documents-heading"
+                                 data-application-report-gap-mm="6"
+                                 data-application-report-keep-with-next="true"
+                                 className="mb-3 flex items-center gap-2"
+                             >
                                  <FileCheck className="h-5 w-5 text-emerald-600" />
                                  <h4 className="text-sm font-black uppercase tracking-widest text-emerald-800">Başvuru İçin Gerekli Belgeler</h4>
                              </div>
-                             <div className="mb-4 rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-sm shadow-yellow-200/60">
+                             <div
+                                 data-application-report-block="true"
+                                 data-application-report-block-id="application-report-counsellor-note"
+                                 data-application-report-gap-mm="3"
+                                 className="mb-4 rounded-sm border border-yellow-200 bg-yellow-100 p-4 shadow-sm shadow-yellow-200/60"
+                             >
                                  <p className="text-sm font-black uppercase tracking-widest text-amber-700">Danışman Notu</p>
                                  <p className="mt-1 text-base italic leading-relaxed text-amber-950">
                                      {student.firstName}, aşağıdaki belgeleri taratılmış şekilde PDF formatında{' '}
@@ -5226,7 +5337,13 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                          const isUploaded = studentDocuments.some(uploaded => uploaded.documentTypeId === document.id && uploaded.status !== 'archived');
                                          const documentNote = student.analysis?.documentRequirementNotes?.[document.id]?.trim();
                                          return (
-                                             <div key={document.id} className={`rounded-xl border p-3 ${isUploaded ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
+                                             <div
+                                                 key={document.id}
+                                                 data-application-report-block="true"
+                                                 data-application-report-block-id={`application-report-document-${document.id}`}
+                                                 data-application-report-gap-mm="2"
+                                                 className={`rounded-xl border p-3 ${isUploaded ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}
+                                             >
                                                  <div className="flex items-start gap-3">
                                                      {isUploaded
                                                          ? <CheckCircle className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
@@ -5241,7 +5358,12 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                          );
                                      })}
                                   {documentStatus.definitions.length === 0 && (
-                                     <p className="rounded-xl border border-dashed border-slate-200 p-4 text-sm text-slate-500">Başvuru için belge seçilmedi.</p>
+                                     <p
+                                         data-application-report-block="true"
+                                         data-application-report-block-id="application-report-empty-documents"
+                                         data-application-report-gap-mm="2"
+                                         className="rounded-xl border border-dashed border-slate-200 p-4 text-sm text-slate-500"
+                                     >Başvuru için belge seçilmedi.</p>
                                  )}
                              </div>
                          </section>
@@ -5291,7 +5413,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                 </div>
                             </div>
                             <div className={`inline-flex items-center gap-2 self-start rounded-xl border px-3 py-2 text-sm font-bold sm:self-center ${enrollmentStatusOption.badgeClass}`}>
-                                <enrollmentStatusOption.Icon className="h-5 w-5" /> {enrollmentApplication.status}
+                                <enrollmentStatusOption.Icon className="h-5 w-5" /> {getApplicationStatusLabel(enrollmentApplication.status)}
                             </div>
                         </div>
                         {(enrollmentApplication.notes || (enrollmentApplication.noteItems?.length || 0) > 0) && (
