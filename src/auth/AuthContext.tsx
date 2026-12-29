@@ -5,6 +5,7 @@ import {
   getAuthenticatedUser,
   getSession,
   loadSystemUser,
+  validateSession,
   signIn as authSignIn,
   signOut as authSignOut,
   subscribeToAuthChanges
@@ -75,10 +76,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const id = ++operationId.current;
 
     try {
-      const profile = await loadSystemUser(nextSession.user.id);
+      const { authUser: user, currentUser: profile } = await validateSession(nextSession);
       if (!mounted.current || id !== operationId.current) return;
       setSession(nextSession);
-      setAuthUser(nextSession.user);
+      setAuthUser(user);
       setCurrentUser(profile);
       setIsPasswordRecovery(passwordRecoveryActive.current || hasPasswordRecoveryMarker());
     } catch (error) {
@@ -158,8 +159,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const user = await getAuthenticatedUser();
-        const profile = await loadSystemUser(user.id);
+        const { authUser: user, currentUser: profile } = await validateSession(initialSession);
         if (!mounted.current || id !== operationId.current) return;
         setSession(initialSession);
         setAuthUser(user);

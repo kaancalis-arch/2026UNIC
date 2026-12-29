@@ -3,6 +3,7 @@ import { roleRequiresBranch } from '../auth/userHierarchy';
 import { SystemUser, UserRole } from '../types';
 import { supabase } from './supabaseClient';
 import { permissionService } from './permissionService';
+import { createSessionValidator } from '../auth/sessionValidation';
 
 export type AuthServiceErrorCode =
   | 'INVALID_CREDENTIALS'
@@ -85,7 +86,8 @@ export async function loadSystemUser(authUserId: string): Promise<SystemUser> {
       throw new AuthServiceError('INVALID_PROFILE');
     }
 
-    if (branchId) {
+    const validateBranch = async () => {
+      if (!branchId) return;
       let { data: branch, error: branchError } = await supabase
         .from('branches')
         .select('id,status')
@@ -101,10 +103,15 @@ export async function loadSystemUser(authUserId: string): Promise<SystemUser> {
       if (branchError) throw branchError;
       if (!branch) throw new AuthServiceError('BRANCH_NOT_FOUND');
       if (branch.status !== undefined && branch.status !== 'active') throw new AuthServiceError('PASSIVE_BRANCH');
-    }
+    };
 
     const mappedUser = mapSystemUser({ ...profile, branch_id: branchId });
-    mappedUser.page_permissions = await permissionService.getCurrentRolePermissions(mappedUser.role);
+    // Both checks must succeed; run them concurrently after validating the profile.
+    const [pagePermissions] = await Promise.all([
+      permissionService.getCurrentRolePermissions(mappedUser.role),
+      validateBranch(),
+    ]);
+    mappedUser.page_permissions = pagePermissions;
     return mappedUser;
   } catch (error) {
     throw asAuthServiceError(error);
@@ -148,11 +155,18 @@ export async function getSession(): Promise<Session | null> {
   return data.session;
 }
 
-export async function getAuthenticatedUser(): Promise<User> {
-  const { data, error } = await supabase.auth.getUser();
+export async function getAuthenticatedUser(accessToken?: string): Promise<User> {
+  // Providing the session token avoids a second session lookup under the auth lock.
+  const { data, error } = await supabase.auth.getUser(accessToken);
   if (error || !data.user) throw asAuthServiceError(error);
   return data.user;
 }
+
+// Coalesce simultaneous startup and auth-event validation for the same token.
+export const validateSession = createSessionValidator<Session, User, SystemUser>(
+  getAuthenticatedUser,
+  loadSystemUser,
+);
 
 export async function getCurrentSystemUser(): Promise<SystemUser> {
   const authUser = await getAuthenticatedUser();
