@@ -106,9 +106,10 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
   });
 
   const approve = () => run(async () => {
-    if (!selected) return;
-    if (!window.confirm('Bu raporu danışman onayıyla kilitlemek istiyor musunuz? Onaydan sonra içerik değiştirilemez.')) return;
-    const report = await aiAdvisorService.approveReport(selected.id);
+    if (!selected || !draft) return;
+    if (!window.confirm('Ekrandaki taslağı kaydedip danışman onayıyla kilitlemek istiyor musunuz? Onaydan sonra içerik değiştirilemez.')) return;
+    const saved = await aiAdvisorService.updateDraft(selected.id, draft);
+    const report = await aiAdvisorService.approveReport(saved.id);
     replaceReport(report);
     setNotice('Rapor onaylandı. Artık salt okunur bağlantı oluşturabilirsiniz.');
   });
@@ -202,6 +203,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
           </div>
 
           <div className="mt-5 space-y-4">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">Yalnızca gerekli eğitim bilgilerini girin. Ad-soyad, telefon, e-posta, kimlik, belge ve diğer tanımlayıcı kişisel verileri notlara yazmayın. Taslak için seçili bilgiler OpenAI hizmetine gönderilir.</div>
             {reportType === 'pre_meeting_brief' && (
               <TextArea label="Görüşme amacı" value={context.meeting_goal || ''} maxLength={500}
                 placeholder="Örn. Dil hedefini ve başvuru takvimini netleştirmek"

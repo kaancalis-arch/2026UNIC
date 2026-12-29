@@ -23,6 +23,7 @@ import LanguageExamFields from '../components/LanguageExamFields';
 import DocumentUploadField from '../components/DocumentUploadField';
 import StudentAssignmentEditor from '../components/StudentAssignmentEditor';
 import UniversityRoadmap from '../components/UniversityRoadmap';
+import AIAdvisorPanel from '../components/AIAdvisorPanel';
 import { useAuth } from '../auth/AuthContext';
 import { 
   ArrowLeft, 
@@ -253,7 +254,7 @@ const SearchableApplicationSelect: React.FC<SearchableApplicationSelectProps> = 
   );
 };
 
-type StudentDetailTab = 'profile' | 'analysis' | 'contracts' | 'application' | 'enrollment' | 'visa' | 'accommodation';
+type StudentDetailTab = 'profile' | 'analysis' | 'contracts' | 'application' | 'enrollment' | 'visa' | 'accommodation' | 'ai-advisor';
 
 // Options will be loaded from services
 
@@ -360,6 +361,13 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   const { currentUser } = useAuth();
   // Local state to handle updates immediately
   const [student, setStudent] = useState<Student>(initialStudent);
+  const canUseAIAdvisor = Boolean(currentUser && student.branchId && (
+    currentUser.role === UserRole.SUPER_ADMIN || currentUser.role === UserRole.ADMIN ||
+    (currentUser.branch_id === student.branchId && (
+      currentUser.role === UserRole.BRANCH_MANAGER ||
+      ([UserRole.CONSULTANT, UserRole.REPRESENTATIVE, UserRole.STUDENT_REPRESENTATIVE].includes(currentUser.role) && student.assignedUserId === currentUser.id)
+    ))
+  ));
   const studentAge = calculateAge(student.dob);
   const citizenshipInfo = student.analysis?.citizenship;
   const hasGreenPassport = citizenshipInfo?.hasGreenPassport ?? student.hasGreenPassport ?? false;
@@ -630,10 +638,10 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   });
 
   useEffect(() => {
-    if (activeTab === 'application' && !canViewDocuments) {
+    if ((activeTab === 'application' && !canViewDocuments) || (activeTab === 'ai-advisor' && !canUseAIAdvisor)) {
       setActiveTab('profile');
     }
-  }, [activeTab, canViewDocuments]);
+  }, [activeTab, canViewDocuments, canUseAIAdvisor]);
 
   useEffect(() => {
     setStudent(initialStudent);
@@ -4134,6 +4142,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
             </div>
             {[
               { id: 'profile', label: 'Profil', icon: User, visible: true },
+              { id: 'ai-advisor', label: 'AI Danışman', icon: BrainCircuit, visible: canUseAIAdvisor },
               { id: 'analysis', label: 'Analiz', icon: Sparkles, visible: currentStage === PipelineStage.ANALYSE || currentStage === PipelineStage.PROCESS },
               { id: 'application', label: 'Başvurular', icon: Globe, visible: canViewDocuments },
               { id: 'enrollment', label: 'Kabul & İşlem', icon: CheckCircle, visible: currentStage === PipelineStage.ENROLLMENT },
@@ -4154,6 +4163,9 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
 
       {/* Content Area */}
       <div id="student-printable-area" className="flex flex-1 flex-col overflow-y-auto pr-2 pb-10 student-content-area">
+        {activeTab === 'ai-advisor' && canUseAIAdvisor && (
+          <AIAdvisorPanel key={student.id} student={student} />
+        )}
         {activeTab === 'profile' && (
           <div className="flex flex-col gap-4 animate-fade-in print:block print:space-y-6">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

@@ -3,7 +3,7 @@ export type AdvisorReportType = 'pre_meeting_brief' | 'language_assessment' | 'p
 const REPORT_GUIDANCE: Record<AdvisorReportType, string> = {
   pre_meeting_brief: 'Görüşme öncesi hazırlık özeti üret. Eksik bilgileri soru olarak belirt; karar veya sonuç üretme.',
   language_assessment: 'Yalnız verilen sınav sonucu, hedef ve kesin hesaplanan farkı yorumla. Resmi kabul eşiği veya başarı olasılığı uydurma.',
-  post_meeting_report: 'Danışmanın yapılandırılmış görüşme notlarını kısa bir takip raporuna dönüştür. Yapılmamış bir işlemi yapılmış gibi yazma.',
+  post_meeting_report: 'Danışmanın yapılandırılmış görüşme notlarını kısa bir takip raporuna dönüştür. Öğrenciye doğrudan ikinci tekil kişiyle hitap et: örneğin “Konuşma becerini geliştirmek için IELTS hazırlığında destek almanı tavsiye ederim.” Öğrenciden üçüncü kişi olarak bahsetme. Yapılmamış bir işlemi yapılmış gibi yazma.',
 };
 
 export function buildSystemInstructions(reportType: AdvisorReportType): string {

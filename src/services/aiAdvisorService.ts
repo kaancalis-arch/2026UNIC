@@ -60,6 +60,8 @@ export type AIAdvisorContext = {
   focus_area?: string;
 };
 
+export type AIAdvisorProviderTest = { provider: string; model: string; sample: AIAdvisorContent };
+
 type EdgeResponse = {
   success?: boolean;
   error?: string;
@@ -67,6 +69,7 @@ type EdgeResponse = {
   reports?: unknown[];
   rule?: unknown;
   rules?: unknown[];
+  provider_test?: AIAdvisorProviderTest;
   share_link?: { id: string; token: string; expires_at: string; max_views: number | null };
 };
 
@@ -135,6 +138,12 @@ const mapRule = (value: any): AIAdvisorRule => ({
 });
 
 export const aiAdvisorService = {
+  async testProvider(): Promise<AIAdvisorProviderTest> {
+    const response = await invoke({ operation: 'test_provider' });
+    if (!response.provider_test?.sample) throw new Error('AI bağlantı testi sonucu alınamadı.');
+    return response.provider_test;
+  },
+
   async listReports(studentId: string): Promise<AIAdvisorReport[]> {
     const response = await invoke({ operation: 'list_reports', student_id: studentId });
     return (response.reports || []).map(mapReport);

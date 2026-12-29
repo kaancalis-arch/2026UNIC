@@ -3,6 +3,7 @@ import { Bot, CheckCircle2, Edit3, Loader2, LockKeyhole, Plus, Save, ShieldCheck
 import {
   aiAdvisorService,
   type AIAdvisorReportType,
+  type AIAdvisorProviderTest,
   type AIAdvisorRule,
 } from '../services/aiAdvisorService';
 
@@ -34,6 +35,8 @@ export default function AIAdvisorSettings() {
   const [form, setForm] = useState<RuleForm | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [providerTest, setProviderTest] = useState<AIAdvisorProviderTest | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -45,6 +48,21 @@ export default function AIAdvisorSettings() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, []);
+
+  const testProvider = async () => {
+    setTesting(true);
+    setError('');
+    setNotice('');
+    setProviderTest(null);
+    try {
+      setProviderTest(await aiAdvisorService.testProvider());
+      setNotice('OpenAI bağlantı testi başarılı.');
+    } catch (testError) {
+      setError(messageOf(testError));
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const editRule = (rule: AIAdvisorRule) => setForm({
     id: rule.id,
@@ -93,6 +111,21 @@ export default function AIAdvisorSettings() {
       </section>
 
       {(error || notice) && <div className={`rounded-2xl border px-4 py-3 text-sm font-semibold ${error ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-teal-200 bg-teal-50 text-teal-800'}`}>{error || notice}</div>}
+
+      <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-black text-slate-900">AI bağlantı testi</h3>
+            <p className="mt-1 text-xs text-slate-500">Gerçek öğrenci verisi kullanmadan tek bir OpenAI API isteği yapar. Rapor kaydetmez; istek API kotasına dahildir.</p>
+          </div>
+          <button type="button" onClick={testProvider} disabled={testing} className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs font-black text-white disabled:opacity-50">{testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} Bağlantıyı test et</button>
+        </div>
+        {providerTest && <div className="rounded-xl bg-teal-50 p-4 text-sm text-teal-900">
+          <p className="font-bold">Bağlantı başarılı: {providerTest.model}</p>
+          <p className="mt-2">{providerTest.sample.summary}</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5">{providerTest.sample.actions.map((line, i) => <li key={i}>{line}</li>)}</ul>
+        </div>}
+      </section>
 
       <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5">

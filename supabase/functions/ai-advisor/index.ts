@@ -9,7 +9,7 @@ import { sanitizeContent } from './providers/openai.ts';
 import type { AdvisorReportContent } from './providers/types.ts';
 
 const MAX_BODY_BYTES = 20 * 1024;
-const PROMPT_VERSION = 'unic-ai-advisor-v1';
+const PROMPT_VERSION = 'unic-ai-advisor-v2';
 const SHARE_HOURS = new Set([24, 72, 168]);
 const REPORT_TYPES = new Set<AdvisorReportType>([
   'pre_meeting_brief',
@@ -135,11 +135,43 @@ async function handleOperation(
       return revokeShareLink(admin, actor, body, req);
     case 'list_rules':
       return listRules(admin, actor);
+    case 'test_provider':
+      return testProvider(admin, actor);
     case 'save_rule':
       return saveRule(admin, actor, body, req);
     default:
       throw new SafeError('VALIDATION_ERROR', 'Desteklenmeyen operation değeri.', 400);
   }
+}
+
+// Admin-only diagnostic. No student is loaded and no report is stored.
+async function testProvider(admin: AdminClient, actor: AuthenticatedActor) {
+  requireRuleManager(actor);
+  const provider = getAdvisorProvider();
+  const requestId = crypto.randomUUID();
+  const { data, error } = await admin.rpc('begin_ai_request', {
+    p_actor_user_id: actor.id,
+    p_operation: 'post_meeting_report',
+    p_request_id: requestId,
+  });
+  if (error) internalFailure('AI test istek limiti doğrulanamadı', error);
+  const limit = Array.isArray(data) ? data[0] : data;
+  if (!limit || limit.allowed !== true) {
+    throw new SafeError('RATE_LIMITED', 'AI istek limiti aşıldı. Lütfen daha sonra tekrar deneyin.', 429);
+  }
+  const sample = await provider.generateReport({
+    systemInstructions: buildSystemInstructions('post_meeting_report'),
+    dataBlock: {
+      report_type: 'post_meeting_report',
+      student: {},
+      deterministic_assessment: { status: 'notes_received', has_counselor_notes: true },
+      counselor_context: { counselor_notes: 'Kurgusal test notu: Konuşma konusunda kendini geliştirmek istiyor. IELTS hazırlığı için destek alması tavsiye edildi.' },
+      unic_rules: [],
+    },
+  });
+  const { error: completionError } = await admin.rpc('complete_ai_request', { p_request_id: requestId });
+  if (completionError) console.error('AI test tamamlama kaydı başarısız:', completionError);
+  return { provider_test: { provider: provider.name, model: provider.model, sample } };
 }
 
 async function listReports(admin: AdminClient, actor: AuthenticatedActor, body: Record<string, unknown>) {
@@ -707,11 +739,11 @@ function copySafe(target: Record<string, unknown>, source: object, fields: strin
 }
 
 function safeValue(value: unknown): string | number | boolean | string[] | undefined {
-  if (typeof value === 'string') return value.slice(0, 500);
+  if (typeof value === 'string') return redactDirectIdentifiers(value).slice(0, 500);
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'boolean') return value;
   if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
-    return value.slice(0, 20).map((item) => item.slice(0, 200));
+    return value.slice(0, 20).map((item) => redactDirectIdentifiers(item).slice(0, 200));
   }
   return undefined;
 }
