@@ -24,7 +24,7 @@ export interface Branch {
   updated_at: string;
 }
 
-export type ApplicationStatus = 'Başvuru Aşamasında' | 'Sonuç Bekleniyor' | 'Şartlı Kabul' | 'Kabul' | 'Red';
+export type ApplicationStatus = 'Başvuru Aşamasında' | 'Sonuç Bekleniyor' | 'Şartlı Kabul' | 'Kabul' | 'Red' | 'İptal';
 
 export interface ApplicationNote {
   id: string;
@@ -42,6 +42,8 @@ export interface UniversityApplication {
   isEnrollmentTarget?: boolean;
   notes?: string;
   noteItems?: ApplicationNote[];
+  accommodationStatus?: 'Beklemede' | 'Tamamlandı';
+  accommodationNote?: string;
 }
 
 export interface UniversityOffer extends UniversityApplication {

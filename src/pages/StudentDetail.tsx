@@ -118,10 +118,13 @@ const APPLICATION_STATUS_OPTIONS: Array<{
   { value: 'Şartlı Kabul', label: 'Şartlı Kabul', Icon: AlertTriangle, activeClass: 'border-green-300 bg-green-50 text-green-700', badgeClass: 'border-green-300 bg-green-100 text-green-700' },
   { value: 'Kabul', label: 'Kabul', Icon: CheckCircle, activeClass: 'border-emerald-800 bg-emerald-700 text-white', badgeClass: 'border-emerald-800 bg-emerald-700 text-white' },
   { value: 'Red', label: 'Red', Icon: CircleX, activeClass: 'border-rose-300 bg-rose-50 text-rose-700', badgeClass: 'border-rose-200 bg-rose-50 text-rose-700' },
+  { value: 'İptal', label: 'İptal', Icon: CircleX, activeClass: 'border-slate-300 bg-slate-100 text-slate-700', badgeClass: 'border-slate-300 bg-slate-100 text-slate-700' },
 ];
 
 const getApplicationStatusLabel = (status: ApplicationStatus) =>
   APPLICATION_STATUS_OPTIONS.find(option => option.value === status)?.label || status;
+
+const ENROLLMENT_STATUS_OPTIONS: ApplicationStatus[] = ['Şartlı Kabul', 'Kabul', 'İptal'];
 
 const PARENT_RELATIONSHIP_OPTIONS = ['Anne', 'Baba', 'Vasi', 'Kardeş', 'Akraba', 'Diğer'];
 const DEPARTMENT_COACHING_RECOMMENDATION = 'Başvuru sürecinde en önemli karar eğitim alacağın bölüme karar vermektir. Eğitim Koçluğu Desteği alarak başvuru yapacağın bölümlere karar verebilirsin.';
@@ -254,7 +257,7 @@ const SearchableApplicationSelect: React.FC<SearchableApplicationSelectProps> = 
   );
 };
 
-type StudentDetailTab = 'profile' | 'analysis' | 'contracts' | 'application' | 'enrollment' | 'visa' | 'accommodation' | 'ai-advisor';
+type StudentDetailTab = 'profile' | 'analysis' | 'contracts' | 'application' | 'enrollment' | 'ai-advisor';
 
 // Options will be loaded from services
 
@@ -600,6 +603,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   const [isLoadingVisaItems, setIsLoadingVisaItems] = useState(false);
   const [visaChecklistExpanded, setVisaChecklistExpanded] = useState(false);
   const [itemNotes, setItemNotes] = useState<Record<string, string>>({});
+  const [accommodationNoteInput, setAccommodationNoteInput] = useState('');
+  const [isSavingAccommodation, setIsSavingAccommodation] = useState(false);
   const [hiddenAnalysisReportSections, setHiddenAnalysisReportSections] = useState<Record<string, boolean>>({});
 
   currentStudentIdRef.current = initialStudent.id;
@@ -629,6 +634,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   const enrollmentCountryCode = enrollmentApplication?.country ? getCountryCode(enrollmentApplication.country) : '';
   const enrollmentStatusOption = APPLICATION_STATUS_OPTIONS.find(option => option.value === enrollmentApplication?.status)
     || APPLICATION_STATUS_OPTIONS[0];
+  const enrollmentProgramLink = enrollmentApplication?.programLink
+    || enrollmentUniversity?.programs?.find((program: any) => program.name === enrollmentApplication?.programName)?.link;
   const canViewDocuments = currentStage === PipelineStage.PROCESS
     || currentStage === PipelineStage.ENROLLMENT
     || currentStage === PipelineStage.STUDENT;
@@ -852,8 +859,22 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
 
   // Load visa checklist when country or visa type changes
   useEffect(() => {
+    const schoolCountry = enrollmentApplication?.country;
+    if (activeTab !== 'enrollment' || !schoolCountry || student.visaCountry === schoolCountry) return;
+
+    setStudent(previous => ({ ...previous, visaCountry: schoolCountry }));
+    void studentService.update(student.id, { visaCountry: schoolCountry }).catch(error => {
+      console.error('Vize ülkesi okul ülkesinden güncellenemedi.', error);
+    });
+  }, [activeTab, enrollmentApplication?.country, student.id, student.visaCountry]);
+
+  useEffect(() => {
+    setAccommodationNoteInput(enrollmentApplication?.accommodationNote || '');
+  }, [enrollmentApplication?.id, enrollmentApplication?.accommodationNote]);
+
+  useEffect(() => {
     const loadVisaItems = async () => {
-      if (student.visaCountry && student.visaType) {
+      if (student.visaCountry && student.visaType && student.visaType !== 'Vizeden Muaf') {
         setIsLoadingVisaItems(true);
         try {
           const items = await visaChecklistService.getItems(student.visaCountry, student.visaType);
@@ -1322,18 +1343,62 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
   };
 
   const handleEnrollment = async (appId: string) => {
+    const selectedApplication = (student.applications || []).find(application => application.id === appId);
     const updatedApps = (student.applications || []).map(application => ({
       ...application,
       isEnrollmentTarget: application.id === appId,
     }));
     try {
-        await studentService.update(student.id, { applications: updatedApps, pipelineStage: PipelineStage.ENROLLMENT });
-        setStudent(prev => ({ ...prev, applications: updatedApps, pipelineStage: PipelineStage.ENROLLMENT }));
+        await studentService.update(student.id, {
+          applications: updatedApps,
+          pipelineStage: PipelineStage.ENROLLMENT,
+          visaCountry: selectedApplication?.country || student.visaCountry,
+        });
+        setStudent(prev => ({
+          ...prev,
+          applications: updatedApps,
+          pipelineStage: PipelineStage.ENROLLMENT,
+          visaCountry: selectedApplication?.country || prev.visaCountry,
+        }));
         setCurrentStage(PipelineStage.ENROLLMENT);
         setActiveTab('enrollment');
     } catch (error) {
         console.error("Failed to start enrollment", error);
         alert('İşlem süreci başlatılamadı. Lütfen tekrar deneyin.');
+    }
+  };
+
+  const updateAccommodationStatus = async (status: 'Beklemede' | 'Tamamlandı') => {
+    if (!enrollmentApplication || isSavingAccommodation) return;
+    const updatedApps = (student.applications || []).map(application => application.id === enrollmentApplication.id
+      ? { ...application, accommodationStatus: status }
+      : application);
+    setIsSavingAccommodation(true);
+    try {
+      await studentService.update(student.id, { applications: updatedApps });
+      setStudent(previous => ({ ...previous, applications: updatedApps }));
+    } catch (error) {
+      console.error('Konaklama durumu kaydedilemedi.', error);
+      alert('Konaklama durumu kaydedilemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setIsSavingAccommodation(false);
+    }
+  };
+
+  const saveAccommodationNote = async () => {
+    if (!enrollmentApplication || isSavingAccommodation) return;
+    const updatedApps = (student.applications || []).map(application => application.id === enrollmentApplication.id
+      ? { ...application, accommodationNote: accommodationNoteInput.trim() }
+      : application);
+    setIsSavingAccommodation(true);
+    try {
+      await studentService.update(student.id, { applications: updatedApps });
+      setStudent(previous => ({ ...previous, applications: updatedApps }));
+    } catch (error) {
+      console.error('Konaklama notu kaydedilemedi.', error);
+      alert('Konaklama notu kaydedilemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setIsSavingAccommodation(false);
     }
   };
 
@@ -4145,9 +4210,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
               { id: 'ai-advisor', label: 'AI Danışman', icon: BrainCircuit, visible: canUseAIAdvisor },
               { id: 'analysis', label: 'Analiz', icon: Sparkles, visible: currentStage === PipelineStage.ANALYSE || currentStage === PipelineStage.PROCESS },
               { id: 'application', label: 'Başvurular', icon: Globe, visible: canViewDocuments },
-              { id: 'enrollment', label: 'Kabul & İşlem', icon: CheckCircle, visible: currentStage === PipelineStage.ENROLLMENT },
-              { id: 'visa', label: 'Vize', icon: CreditCard, visible: currentStage === PipelineStage.ENROLLMENT || currentStage === PipelineStage.STUDENT },
-              { id: 'accommodation', label: 'Konaklama', icon: BookOpen, visible: currentStage === PipelineStage.ENROLLMENT },
+              { id: 'enrollment', label: 'Kabul & İşlem', icon: CheckCircle, visible: currentStage === PipelineStage.ENROLLMENT || currentStage === PipelineStage.STUDENT },
             ].filter(t => t.visible).map((tab) => (
                 <button
                     key={tab.id}
@@ -5184,8 +5247,16 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                         {!app.notes && !(app.noteItems?.length) && <li className="rounded-lg border border-dashed border-slate-200 px-3 py-2 text-sm text-slate-400">Henüz başvuru notu eklenmedi.</li>}
                                     </ul>
                                     <div className="flex gap-2">
-                                        <input value={applicationNoteInputs[app.id] || ''} onChange={event => setApplicationNoteInputs(previous => ({ ...previous, [app.id]: event.target.value }))} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void addApplicationNote(app.id); } }} placeholder="Yeni not yazın..." className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
-                                        <button type="button" disabled={!applicationNoteInputs[app.id]?.trim() || savingApplicationNoteId !== null} onClick={() => void addApplicationNote(app.id)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">{savingApplicationNoteId === app.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Not Ekle</button>
+                                        <input
+                                            value={applicationNoteInputs[app.id] || ''}
+                                            onChange={event => setApplicationNoteInputs(previous => ({ ...previous, [app.id]: event.target.value }))}
+                                            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void addApplicationNote(app.id); } }}
+                                            placeholder="Bu okul için yeni not yazın..."
+                                            className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                                        />
+                                        <button type="button" disabled={!applicationNoteInputs[app.id]?.trim() || savingApplicationNoteId !== null} onClick={() => void addApplicationNote(app.id)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+                                            {savingApplicationNoteId === app.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Not Ekle
+                                        </button>
                                     </div>
                                 </div>
                             </div>
@@ -5292,9 +5363,14 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                                       <div className="min-w-0">
                                                           <p className="font-bold text-slate-900">{application.universityName}</p>
                                                           <p className={`text-sm ${application.status === 'Kabul' ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{application.programName}</p>
+                                                          {(application.programLink || university?.programs?.find((program: any) => program.name === application.programName)?.link) && (
+                                                              <p className="mt-1 break-all text-xs font-semibold text-indigo-600">
+                                                                  {application.programLink || university?.programs?.find((program: any) => program.name === application.programName)?.link}
+                                                              </p>
+                                                          )}
                                                       </div>
                                                   </div>
-                                                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-black ${application.status === 'Kabul' ? 'bg-emerald-100 text-emerald-700' : application.status === 'Red' ? 'bg-rose-100 text-rose-700' : application.status === 'Şartlı Kabul' ? 'bg-amber-100 text-amber-700' : application.status === 'Başvuru Aşamasında' ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-700'}`}>
+                                                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-black ${application.status === 'Kabul' ? 'bg-emerald-100 text-emerald-700' : application.status === 'Red' ? 'bg-rose-100 text-rose-700' : application.status === 'İptal' ? 'bg-slate-100 text-slate-700' : application.status === 'Şartlı Kabul' ? 'bg-amber-100 text-amber-700' : application.status === 'Başvuru Aşamasında' ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-700'}`}>
                                                       {getApplicationStatusLabel(application.status)}
                                                   </span>
                                               </div>
@@ -5422,21 +5498,65 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                     <p className="text-xs font-bold uppercase tracking-wide text-slate-400">{enrollmentApplication.country}</p>
                                     <h4 className="mt-1 text-xl font-black text-slate-900">{enrollmentApplication.universityName}</h4>
                                     <p className="mt-1 font-semibold text-slate-700">{enrollmentApplication.programName}</p>
+                                    {enrollmentProgramLink && (
+                                        <a
+                                            href={enrollmentProgramLink}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="mt-1.5 inline-flex items-center gap-1.5 text-sm font-bold text-indigo-600 hover:text-indigo-800 hover:underline"
+                                        >
+                                            Bölüm Linki <ExternalLink className="h-4 w-4" />
+                                        </a>
+                                    )}
                                 </div>
                             </div>
                             <div className={`inline-flex items-center gap-2 self-start rounded-xl border px-3 py-2 text-sm font-bold sm:self-center ${enrollmentStatusOption.badgeClass}`}>
-                                <enrollmentStatusOption.Icon className="h-5 w-5" /> {getApplicationStatusLabel(enrollmentApplication.status)}
+                                <enrollmentStatusOption.Icon className="h-5 w-5" />
+                                <select
+                                    value={enrollmentApplication.status}
+                                    onChange={event => void updateAppStatus(enrollmentApplication.id, event.target.value as ApplicationStatus)}
+                                    className="bg-transparent text-sm font-bold outline-none"
+                                    aria-label="Kabul ve işlem durumu"
+                                >
+                                    {(ENROLLMENT_STATUS_OPTIONS.includes(enrollmentApplication.status) ? ENROLLMENT_STATUS_OPTIONS : [enrollmentApplication.status, ...ENROLLMENT_STATUS_OPTIONS]).map(status => (
+                                        <option key={status} value={status} className="bg-white text-slate-900">{getApplicationStatusLabel(status)}</option>
+                                    ))}
+                                </select>
                             </div>
                         </div>
-                        {(enrollmentApplication.notes || (enrollmentApplication.noteItems?.length || 0) > 0) && (
-                            <div className="mt-5 border-t border-slate-100 pt-4">
-                                <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
-                                <ul className="space-y-2 text-sm text-slate-700">
-                                    {enrollmentApplication.notes && <li>• {enrollmentApplication.notes}</li>}
-                                    {(enrollmentApplication.noteItems || []).map(note => <li key={note.id}>• {note.text}</li>)}
+                        <div className="mt-5 border-t border-slate-100 pt-4">
+                            <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Başvuru Notları</p>
+                            {(enrollmentApplication.notes || (enrollmentApplication.noteItems?.length || 0) > 0) && (
+                                <ul className="mb-3 space-y-2">
+                                    {enrollmentApplication.notes && (
+                                        <li className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                                            <span className="mt-1 text-indigo-500">•</span>
+                                            <span className="flex-1 whitespace-pre-wrap">{enrollmentApplication.notes}</span>
+                                            <button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteLegacyApplicationNote(enrollmentApplication.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button>
+                                        </li>
+                                    )}
+                                    {(enrollmentApplication.noteItems || []).map(note => (
+                                        <li key={note.id} className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                                            <span className="mt-1 text-indigo-500">•</span>
+                                            <span className="flex-1 whitespace-pre-wrap">{note.text}</span>
+                                            <button type="button" disabled={savingApplicationNoteId !== null} onClick={() => void deleteApplicationNote(enrollmentApplication.id, note.id)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Notu sil"><Trash2 className="h-4 w-4" /></button>
+                                        </li>
+                                    ))}
                                 </ul>
+                            )}
+                            <div className="flex gap-2">
+                                <input
+                                    value={applicationNoteInputs[enrollmentApplication.id] || ''}
+                                    onChange={event => setApplicationNoteInputs(previous => ({ ...previous, [enrollmentApplication.id]: event.target.value }))}
+                                    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void addApplicationNote(enrollmentApplication.id); } }}
+                                    placeholder="Yeni not yazın..."
+                                    className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                                />
+                                <button type="button" disabled={!applicationNoteInputs[enrollmentApplication.id]?.trim() || savingApplicationNoteId !== null} onClick={() => void addApplicationNote(enrollmentApplication.id)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+                                    {savingApplicationNoteId === enrollmentApplication.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Not Ekle
+                                </button>
                             </div>
-                        )}
+                        </div>
                     </div>
                 ) : (
                     <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-sm text-slate-500">İşlem süreci için seçilmiş okul bulunmuyor.</div>
@@ -5444,8 +5564,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
             </div>
         )}
 
-        {activeTab === 'visa' && (
-            <div className="space-y-6 animate-fade-in">
+        {activeTab === 'enrollment' && (
+            <div className="mt-6 space-y-6 animate-fade-in">
                 <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-xl shadow-slate-100/50">
                     <div className="flex items-center gap-3 mb-8 pb-4 border-b border-slate-50">
                         <div className="p-3 bg-indigo-50 rounded-2xl">
@@ -5464,8 +5584,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                 <Globe className="w-4 h-4" />
                                 Ülke
                             </label>
-                            <select 
-                                value={student.visaCountry || ''} 
+                             <select
+                                 value={student.visaCountry || ''}
                                 onChange={async (e) => {
                                     const country = e.target.value;
                                     const countryVisaTypes = allCountriesData.find(c => c.name === country)?.visaTypes || [];
@@ -5481,12 +5601,14 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                             visaType: isCurrentVisaTypeValid ? student.visaType : ''
                                         });
                                     } catch (err) { console.error(err); }
-                                }}
-                                className="w-full px-5 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-slate-700 font-medium focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all appearance-none cursor-pointer"
-                            >
+                                 }}
+                                 disabled={Boolean(enrollmentApplication?.country)}
+                                 className="w-full px-5 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-slate-700 font-medium focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all appearance-none cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-100"
+                             >
                                 <option value="">Seçiniz...</option>
                                 {allCountries.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
+                             </select>
+                             {enrollmentApplication?.country && <p className="text-xs font-medium text-slate-400">İşlem yapılan okulun ülkesinden otomatik alınır.</p>}
                         </div>
 
                         {/* 2. Visa Type */}
@@ -5497,21 +5619,29 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                             </label>
                             <select 
                                 value={student.visaType || ''} 
-                                onChange={async (e) => {
-                                    const type = e.target.value;
-                                    setStudent(prev => ({ ...prev, visaType: type }));
-                                    try {
-                                        await studentService.update(student.id, { visaType: type });
-                                    } catch (err) { console.error(err); }
+                                 onChange={async (e) => {
+                                     const type = e.target.value;
+                                     const isVisaExempt = type === 'Vizeden Muaf';
+                                     const updates: Partial<Student> = isVisaExempt
+                                         ? { visaType: type, visaStatus: 'Approved', pipelineStage: PipelineStage.STUDENT }
+                                         : student.visaType === 'Vizeden Muaf'
+                                             ? { visaType: type, visaStatus: 'Pending', pipelineStage: PipelineStage.ENROLLMENT }
+                                             : { visaType: type };
+                                     if (updates.pipelineStage) setCurrentStage(updates.pipelineStage);
+                                     setStudent(prev => ({ ...prev, ...updates }));
+                                     try {
+                                         await studentService.update(student.id, updates);
+                                     } catch (err) { console.error(err); }
                                 }}
                                 disabled={!student.visaCountry}
                                 className="w-full px-5 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-slate-700 font-medium focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all appearance-none cursor-pointer disabled:bg-slate-100 disabled:text-slate-400"
                             >
                                 <option value="">Vize Tipi Seçiniz...</option>
-                                {allCountriesData.find(c => c.name === student.visaCountry)?.visaTypes?.map((vt) => (
-                                    <option key={vt.id} value={vt.name}>{vt.name}</option>
-                                ))}
-                            </select>
+                                 {allCountriesData.find(c => c.name === student.visaCountry)?.visaTypes?.map((vt) => (
+                                     <option key={vt.id} value={vt.name}>{vt.name}</option>
+                                 ))}
+                                 <option value="Vizeden Muaf">Vizeden Muaf</option>
+                             </select>
                         </div>
 
                         {/* 3. Visa Status Selection */}
@@ -5520,8 +5650,8 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                 <Activity className="w-4 h-4" />
                                 Vize Durum
                             </label>
-                            <select 
-                                value={student.visaStatus || 'Pending'} 
+                             <select
+                                 value={student.visaStatus || 'Pending'}
                                 onChange={async (e) => {
                                     const status = e.target.value as 'Pending' | 'Approved' | 'Rejected';
                                     const updates: Partial<Student> = { visaStatus: status };
@@ -5533,21 +5663,22 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                                     try {
                                         await studentService.update(student.id, updates);
                                     } catch (err) { console.error(err); }
-                                }}
-                                className={`w-full px-5 py-3.5 border rounded-2xl text-sm font-bold focus:ring-4 outline-none transition-all appearance-none cursor-pointer ${
+                                 }}
+                                 disabled={student.visaType === 'Vizeden Muaf'}
+                                 className={`w-full px-5 py-3.5 border rounded-2xl text-sm font-bold focus:ring-4 outline-none transition-all appearance-none cursor-pointer ${
                                     student.visaStatus === 'Approved' ? 'bg-emerald-50 border-emerald-200 text-emerald-700 focus:ring-emerald-500/10' : 
                                     student.visaStatus === 'Rejected' ? 'bg-rose-50 border-rose-200 text-rose-700 focus:ring-rose-500/10' : 
                                     'bg-amber-50 border-amber-200 text-amber-700 focus:ring-amber-500/10'
                                 }`}
-                            >
-                                <option value="Pending">Pending</option>
-                                <option value="Rejected">Rejected</option>
-                                <option value="Approved">Approved</option>
-                            </select>
+                             >
+                                 <option value="Pending">Beklemede</option>
+                                 <option value="Rejected">Reddedildi</option>
+                                 <option value="Approved">Onaylandı</option>
+                             </select>
                         </div>
 
                         {/* 4. Date Selection - Only if not Pending */}
-                        {(student.visaStatus && student.visaStatus !== 'Pending') && (
+                        {(student.visaStatus && student.visaStatus !== 'Pending' && student.visaType !== 'Vizeden Muaf') && (
                             <div className="space-y-3">
                                 <label className="text-xs font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
                                     <Calendar className="w-4 h-4" />
@@ -5572,7 +5703,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
                 </div>
 
                 {/* Visa Kontrol Formu - Expandable Table */}
-                {student.visaCountry && student.visaType && (
+                {student.visaCountry && student.visaType && student.visaType !== 'Vizeden Muaf' && (
                     <div className="bg-white rounded-3xl border border-slate-200 shadow-xl shadow-slate-100/50 overflow-hidden">
                         <div 
                             className="p-5 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-colors"
@@ -5747,11 +5878,59 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
              </div>
         )}
 
-        {activeTab === 'accommodation' && (
-             <div className="p-10 text-center bg-slate-50 border border-slate-200 rounded-2xl">
-                 <BookOpen className="w-12 h-12 text-slate-400 mx-auto mb-4" />
-                 <h3 className="text-xl font-bold text-slate-800">Accommodation</h3>
-                 <p className="text-slate-500 mt-2">Konaklama bilgileri ve başvuru detayları yakında eklenecek.</p>
+        {activeTab === 'enrollment' && (
+             <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                 <div className="mb-6 flex items-center gap-3 border-b border-slate-100 pb-4">
+                     <div className="rounded-2xl bg-indigo-50 p-3"><BookOpen className="h-6 w-6 text-indigo-600" /></div>
+                     <div>
+                         <h3 className="text-xl font-bold text-slate-800">Konaklama</h3>
+                         <p className="mt-1 text-sm text-slate-500">Öğrencinin konaklama sürecini takip edin.</p>
+                     </div>
+                 </div>
+                 {enrollmentApplication ? (
+                     <div className="grid gap-6 md:grid-cols-2">
+                         <div className="space-y-3">
+                             <label className="text-xs font-bold uppercase tracking-widest text-slate-400">Konaklama Durumu</label>
+                             <select
+                                 value={enrollmentApplication.accommodationStatus || 'Beklemede'}
+                                 disabled={isSavingAccommodation}
+                                 onChange={event => void updateAccommodationStatus(event.target.value as 'Beklemede' | 'Tamamlandı')}
+                                 className={`w-full rounded-2xl border px-5 py-3.5 text-sm font-bold outline-none transition focus:ring-4 disabled:cursor-wait disabled:opacity-60 ${
+                                     enrollmentApplication.accommodationStatus === 'Tamamlandı'
+                                         ? 'border-emerald-200 bg-emerald-50 text-emerald-700 focus:ring-emerald-500/10'
+                                         : 'border-amber-200 bg-amber-50 text-amber-700 focus:ring-amber-500/10'
+                                 }`}
+                             >
+                                 <option value="Beklemede">Beklemede</option>
+                                 <option value="Tamamlandı">Tamamlandı</option>
+                             </select>
+                         </div>
+                         <div className="space-y-3">
+                             <label htmlFor="accommodation-note" className="text-xs font-bold uppercase tracking-widest text-slate-400">Konaklama Notu</label>
+                             <textarea
+                                 id="accommodation-note"
+                                 rows={3}
+                                 value={accommodationNoteInput}
+                                 onChange={event => setAccommodationNoteInput(event.target.value)}
+                                 placeholder="Konaklama bilgisi veya süreç notu yazın..."
+                                 className="w-full resize-y rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700 outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10"
+                             />
+                             <div className="flex justify-end">
+                                 <button
+                                     type="button"
+                                     disabled={isSavingAccommodation || accommodationNoteInput.trim() === (enrollmentApplication.accommodationNote || '')}
+                                     onClick={() => void saveAccommodationNote()}
+                                     className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                 >
+                                     {isSavingAccommodation ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                                     Notu Kaydet
+                                 </button>
+                             </div>
+                         </div>
+                     </div>
+                 ) : (
+                     <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">Konaklama takibi için işlem yapılacak okul seçilmelidir.</p>
+                 )}
              </div>
         )}
 
