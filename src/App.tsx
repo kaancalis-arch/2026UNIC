@@ -73,6 +73,7 @@ const App: React.FC = () => {
   const { currentUser, isAuthenticated, isLoading, isPasswordRecovery, signOut } = useAuth();
   const { pathname } = useLocation();
   const [currentPage, setCurrentPage] = useState(getStoredCurrentPage);
+  const [loadingSlow, setLoadingSlow] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [openStudentDetailedAnalysis, setOpenStudentDetailedAnalysis] = useState(false);
   const [selectedUniversity, setSelectedUniversity] = useState<UniversityData | null>(getStoredUniversity);
@@ -84,6 +85,13 @@ const App: React.FC = () => {
   const reportShareTokenMatch = pathname.match(/^\/share\/report\/([^/]+)\/?$/);
   const isPrivacyPolicy = pathname === '/privacy-policy' || pathname === '/privacy-policy/';
   const isTermsOfService = pathname === '/terms-of-service' || pathname === '/terms-of-service/';
+
+  useEffect(() => {
+    setLoadingSlow(false);
+    if (!isLoading) return;
+    const timer = window.setTimeout(() => setLoadingSlow(true), 15000);
+    return () => window.clearTimeout(timer);
+  }, [isLoading]);
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) setCurrentPage('dashboard');
@@ -260,7 +268,12 @@ const App: React.FC = () => {
   if (isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
-        Loading...
+        <div className="space-y-4 px-6 text-center" role="status">
+          <p>{loadingSlow ? 'Oturum doğrulaması beklenenden uzun sürüyor.' : 'Yükleniyor...'}</p>
+          {loadingSlow && (
+            <button type="button" onClick={() => window.location.reload()} className="rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white">Tekrar dene</button>
+          )}
+        </div>
       </div>
     );
   }

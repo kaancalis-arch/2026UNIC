@@ -179,8 +179,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    const pendingAuthEvents = new Set<ReturnType<typeof setTimeout>>();
     const subscription = subscribeToAuthChanges((event, nextSession) => {
-      queueMicrotask(() => {
+      // Supabase may still hold its auth lock while notifying subscribers.
+      // Defer profile requests to a new task, not a microtask in the lock.
+      if (event === 'SIGNED_IN' && signInInProgress.current) return;
+      const timer = setTimeout(() => {
+        pendingAuthEvents.delete(timer);
         if (!mounted.current) return;
 
         if (event === 'SIGNED_OUT' || !nextSession) {
@@ -204,7 +209,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // are not lost when the user switches tabs or browser windows.
           void applySession(nextSession);
         }
-      });
+      }, 0);
+      pendingAuthEvents.add(timer);
     });
 
     void initialize();
@@ -213,6 +219,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       mounted.current = false;
       ++operationId.current;
       subscription.unsubscribe();
+      pendingAuthEvents.forEach(timer => clearTimeout(timer));
+      pendingAuthEvents.clear();
     };
   }, []);
 
