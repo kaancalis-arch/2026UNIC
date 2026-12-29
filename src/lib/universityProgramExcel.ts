@@ -3,6 +3,8 @@ import { MainDegreeData, UniversityProgramData } from '../types';
 export const UNIVERSITY_PROGRAM_EXCEL_HEADERS = [
   'ID',
   'Üniversite',
+  'Ülke',
+  'Kampüs',
   'Bölüm Adı',
   'Bölüm Linki',
   'Alt Başlık 1',
@@ -15,6 +17,8 @@ export const UNIVERSITY_PROGRAM_EXCEL_HEADERS = [
 export const toUniversityProgramExcelRow = (program: UniversityProgramData) => ({
   'ID': program.id.startsWith('new-') ? '' : program.id,
   'Üniversite': program.universityName || '',
+  'Ülke': program.country || '',
+  'Kampüs': program.campus || '',
   'Bölüm Adı': program.name,
   'Bölüm Linki': program.url || '',
   'Alt Başlık 1': program.mainDegreeName || '',
@@ -44,6 +48,8 @@ export const parseUniversityProgramExcelRow = (
     id: String(row['ID'] || fallbackId),
     universityId: university.id,
     universityName: university.name,
+    country: String(row['Ülke'] || ''),
+    campus: String(row['Kampüs'] || ''),
     type: row['Bölüm Türü'] === 'Master' || row['Tür'] === 'Master' ? 'Master' : 'Bachelor',
     name: String(row['Bölüm Adı'] || ''),
     url: String(row['Bölüm Linki'] || ''),

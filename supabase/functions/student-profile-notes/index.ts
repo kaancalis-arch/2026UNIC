@@ -142,7 +142,7 @@ async function handleOperation(
     case "list_notes":
       return listNotes(admin, actor, student.id);
     case "create_note":
-      return createNote(admin, actor, student.id, payload.text);
+      return createNote(admin, actor, student.id, payload.text, payload.note_type);
     case "set_completed":
       return setCompleted(
         admin,
@@ -175,12 +175,14 @@ async function createNote(
   actor: AuthenticatedActor,
   studentId: string,
   text: string,
+  noteType: "reminder" | "information",
 ): Promise<{ note: unknown }> {
   const { data, error } = await admin
     .rpc("create_student_profile_note_secure", {
       p_actor_user_id: actor.id,
       p_student_id: studentId,
       p_text: text,
+      p_note_type: noteType,
     })
     .single();
   if (error) throw mapRpcError("Öğrenci profil notu oluşturulamadı", error);

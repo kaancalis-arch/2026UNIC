@@ -160,10 +160,40 @@ function mapStudentToDb(student: Partial<Student>): any {
 const STUDENT_LIST_CACHE_MS = 60 * 1000;
 let studentListCache: { value: Student[]; expiresAt: number } | null = null;
 let pendingStudentList: Promise<Student[]> | null = null;
+let studentSummaryCache: { value: Student[]; expiresAt: number } | null = null;
+let pendingStudentSummaryList: Promise<Student[]> | null = null;
+const studentDetailCache = new Map<string, { value: Student; expiresAt: number }>();
+
+// Keep the CRM overview payload small. Large JSON columns such as analysis,
+// applications and visa_reports are fetched only when a profile is opened.
+const STUDENT_SUMMARY_COLUMNS = [
+    'id', 'first_name', 'last_name', 'email', 'phone', 'reminder_date',
+    'pipeline_stage', 'target_countries', 'interests', 'target_programs',
+    'branch_id', 'counselor_id', 'representative_id'
+].join(',');
 
 export function invalidateStudentListCache(): void {
     studentListCache = null;
     pendingStudentList = null;
+    studentSummaryCache = null;
+    pendingStudentSummaryList = null;
+    studentDetailCache.clear();
+}
+
+async function fetchStudentSummaries(): Promise<Student[]> {
+    if (!supabase) throw new Error('Supabase yapılandırması bulunamadı.');
+    const { data, error } = await supabase
+        .from('student_profiles')
+        .select(STUDENT_SUMMARY_COLUMNS)
+        .order('created_at', { ascending: false });
+
+    if (error) {
+        console.error('Öğrenci liste sorgusu başarısız:', error);
+        // Older deployments can have a different student_profiles schema.
+        // Preserve CRM availability while the optimized projection is unsupported.
+        return fetchAllStudents();
+    }
+    return (data || []).map(mapDbToStudent);
 }
 
 async function fetchAllStudents(): Promise<Student[]> {
@@ -216,6 +246,39 @@ export const studentService = {
         });
         pendingStudentList = request;
         return request;
+    },
+
+    async getList(forceRefresh = false): Promise<Student[]> {
+        if (!forceRefresh && studentSummaryCache && studentSummaryCache.expiresAt > Date.now()) {
+            return studentSummaryCache.value;
+        }
+        if (!forceRefresh && pendingStudentSummaryList) return pendingStudentSummaryList;
+
+        const request = fetchStudentSummaries().then(value => {
+            studentSummaryCache = { value, expiresAt: Date.now() + STUDENT_LIST_CACHE_MS };
+            return value;
+        }).finally(() => {
+            if (pendingStudentSummaryList === request) pendingStudentSummaryList = null;
+        });
+        pendingStudentSummaryList = request;
+        return request;
+    },
+
+    async getById(id: string, forceRefresh = false): Promise<Student> {
+        if (!supabase) throw new Error('Supabase yapılandırması bulunamadı.');
+        const cached = studentDetailCache.get(id);
+        if (!forceRefresh && cached && cached.expiresAt > Date.now()) return cached.value;
+
+        const { data, error } = await supabase
+            .from('student_profiles')
+            .select('*')
+            .eq('id', id)
+            .single();
+        if (error || !data) throw new Error(error?.message || 'Öğrenci profili yüklenemedi.');
+
+        const value = mapDbToStudent(data);
+        studentDetailCache.set(id, { value, expiresAt: Date.now() + STUDENT_LIST_CACHE_MS });
+        return value;
     },
 
     async findDuplicateContact(email?: string, phone?: string, excludeId?: string): Promise<Student | null> {

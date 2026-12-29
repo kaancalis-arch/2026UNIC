@@ -282,6 +282,20 @@ export const systemService = {
     if (!isEdgeSuccessBody(data)) throw new Error(EDGE_FALLBACK_MESSAGE);
   },
 
+  async resetSystemUserPassword(id: string, password: string): Promise<void> {
+    if (!supabase) throw new Error('Supabase is not initialized');
+    const accessToken = await requireAccessToken();
+
+    const { data, error } = await supabase.functions.invoke('reset-system-user-password', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      body: { id, password }
+    });
+
+    if (error) await throwSafeEdgeError(error, data);
+    if (isEdgeErrorBody(data)) await throwSafeEdgeError(undefined, data);
+    if (!isEdgeDeleteSuccessBody(data)) throw new Error(EDGE_FALLBACK_MESSAGE);
+  },
+
   async deactivateSystemUser(id: string): Promise<void> {
     if (!supabase) throw new Error('Supabase is not initialized');
     const accessToken = await requireAccessToken();

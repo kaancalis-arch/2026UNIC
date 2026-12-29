@@ -3,6 +3,7 @@ import {
   assertNotSelfTarget,
   canBranchManagerCreateTarget,
   canManageDirectTarget,
+  canManageTargetInHierarchy,
   canUpdateTargetFields,
 } from './systemUserManagement.ts';
 
@@ -35,6 +36,27 @@ Deno.test('global actors only require a direct target and unknown roles are reje
     parent_user_id: admin.id,
   }), true);
   assertEquals(canManageDirectTarget({ ...actor, role: 'Bilinmeyen Rol' }, consultant), false);
+});
+
+Deno.test('Super Admin manages every other user and Admin manages all descendants', () => {
+  const superAdmin = { id: 'super', role: 'Super Admin', branch_id: null };
+  const admin = { id: 'admin', role: 'Admin', branch_id: null };
+  const direct = { ...consultant, id: 'direct', parent_user_id: admin.id };
+  const indirect = { ...consultant, id: 'indirect', parent_user_id: direct.id };
+  const unrelated = { ...consultant, id: 'unrelated', parent_user_id: 'another-admin' };
+  const users = [direct, indirect, unrelated];
+
+  assertEquals(canManageTargetInHierarchy(superAdmin, {
+    id: admin.id,
+    role: admin.role,
+    branch_id: admin.branch_id,
+    parent_user_id: superAdmin.id,
+  }, users), true);
+  assertEquals(canManageTargetInHierarchy(superAdmin, { ...superAdmin, parent_user_id: null }, users), false);
+  assertEquals(canManageTargetInHierarchy(admin, direct, users), true);
+  assertEquals(canManageTargetInHierarchy(admin, indirect, users), true);
+  assertEquals(canManageTargetInHierarchy(admin, unrelated, users), false);
+  assertEquals(canManageTargetInHierarchy(admin, { ...superAdmin, parent_user_id: admin.id }, users), false);
 });
 
 Deno.test('self update and delete return explicit 403 errors', () => {

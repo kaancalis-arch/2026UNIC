@@ -3,7 +3,7 @@ import { authorizeAuthenticatedActor } from '../_shared/authorization.ts';
 import { corsHeaders, handleCors } from '../_shared/cors.ts';
 import { errorResponse, jsonResponse, SafeError } from '../_shared/safeErrors.ts';
 import { assertNoUserDependencies } from '../_shared/userDependencies.ts';
-import { assertNotSelfTarget, canManageDirectTarget } from '../_shared/systemUserManagement.ts';
+import { assertNotSelfTarget, canManageTarget } from '../_shared/systemUserManagement.ts';
 import { isUuid } from '../_shared/userHierarchy.ts';
 
 type SystemUserSnapshot = {
@@ -53,8 +53,8 @@ Deno.serve(async (req) => {
       throw new SafeError('INTERNAL_ERROR', 'Kullanıcı bilgileri okunamadı.', 500);
     }
     if (!snapshot) throw new SafeError('TARGET_NOT_FOUND', 'Kullanıcı bulunamadı.', 404);
-    if (!canManageDirectTarget(actor, snapshot)) {
-      throw new SafeError('FORBIDDEN', 'Yalnız doğrudan bağlı kullanıcılar kalıcı olarak silinebilir.', 403);
+    if (!(await canManageTarget(admin, actor, snapshot))) {
+      throw new SafeError('FORBIDDEN', 'Bu kullanıcıyı silme yetkiniz bulunmuyor.', 403);
     }
     if (payload.full_name !== snapshot.full_name) {
       throw new SafeError('VALIDATION_ERROR', 'Kalıcı silme onayındaki kullanıcı adı eşleşmiyor.', 400);
@@ -65,8 +65,7 @@ Deno.serve(async (req) => {
     let deleteQuery = admin
       .from('system_users')
       .delete()
-      .eq('id', targetId)
-      .eq('parent_user_id', actor.id);
+      .eq('id', targetId);
     if (actor.role !== 'Super Admin' && actor.role !== 'Admin') {
       deleteQuery = deleteQuery.eq('branch_id', actor.branch_id);
     }
@@ -74,7 +73,7 @@ Deno.serve(async (req) => {
       .select('id')
       .maybeSingle();
     if (!profileError && !deletedProfile) {
-      throw new SafeError('FORBIDDEN', 'Kullanıcı artık doğrudan hesabınıza bağlı değil.', 403);
+      throw new SafeError('FORBIDDEN', 'Kullanıcı artık yönetim hiyerarşinizde değil.', 403);
     }
     if (profileError) {
       console.error('Sistem kullanıcı profili silinemedi:', profileError);

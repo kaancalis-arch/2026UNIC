@@ -274,6 +274,10 @@ const Settings: React.FC<{
     const [isUploadingUserImage, setIsUploadingUserImage] = useState(false);
     const [updatingUserStatusId, setUpdatingUserStatusId] = useState<string | null>(null);
     const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+    const [resettingPasswordUserId, setResettingPasswordUserId] = useState<string | null>(null);
+    const [passwordResetTarget, setPasswordResetTarget] = useState<SystemUser | null>(null);
+    const [passwordResetValue, setPasswordResetValue] = useState('');
+    const [passwordResetConfirmation, setPasswordResetConfirmation] = useState('');
     
     // Definitions State
     const [selectedDefinitionType, setSelectedDefinitionType] = useState<string | null>(() => hasUserOnlySettings ? null : getStoredSettingsView());
@@ -403,7 +407,7 @@ const Settings: React.FC<{
     const [universityProgramForm, setUniversityProgramForm] = useState<UniversityProgramData>({
         id: '', universityId: '', type: 'Bachelor', name: '', url: '', 
         mainDegreeId: '', mainDegree2Id: '', mainDegree3Id: '',
-        language: '', tuitionRange: ''
+        country: '', campus: '', language: '', tuitionRange: ''
     });
     const [selectedProgramFilterCountry, setSelectedProgramFilterCountry] = useState<string>('');
     const [universityProgramSearchTerm, setUniversityProgramSearchTerm] = useState('');
@@ -1141,8 +1145,50 @@ const Settings: React.FC<{
 
     const canManageUser = (user: SystemUser): boolean => {
         if (!currentUser) return false;
-        if (user.id === currentUser.id || user.parent_user_id !== currentUser.id) return false;
-        return isGlobalAdmin || (!!currentUser.branch_id && user.branch_id === currentUser.branch_id);
+        if (user.id === currentUser.id) return false;
+        if (currentUser.role === UserRole.SUPER_ADMIN) return true;
+        if (currentUser.role === UserRole.ADMIN) {
+            if (user.role === UserRole.SUPER_ADMIN) return false;
+            const visited = new Set<string>();
+            let parentId = user.parent_user_id;
+            while (parentId && !visited.has(parentId)) {
+                if (parentId === currentUser.id) return true;
+                visited.add(parentId);
+                parentId = users.find(candidate => candidate.id === parentId)?.parent_user_id || '';
+            }
+            return false;
+        }
+        return user.parent_user_id === currentUser.id
+            && !!currentUser.branch_id
+            && user.branch_id === currentUser.branch_id;
+    };
+
+    const resetUserPassword = async (event: React.FormEvent) => {
+        event.preventDefault();
+        const user = passwordResetTarget;
+        if (!user || !currentUser || !canManageUser(user) || resettingPasswordUserId) return;
+        if (passwordResetValue.length < 6 || passwordResetValue.length > 128) {
+            alert('Şifre 6 ile 128 karakter arasında olmalıdır.');
+            return;
+        }
+        if (passwordResetConfirmation !== passwordResetValue) {
+            alert('Şifreler eşleşmedi. İşlem iptal edildi.');
+            return;
+        }
+
+        setResettingPasswordUserId(user.id);
+        try {
+            await systemService.resetSystemUserPassword(user.id, passwordResetValue);
+            setPasswordResetTarget(null);
+            setPasswordResetValue('');
+            setPasswordResetConfirmation('');
+            alert(`${user.full_name} kullanıcısının şifresi yenilendi.`);
+        } catch (error) {
+            console.error('Kullanıcı şifresi yenilenemedi.', error);
+            alert(error instanceof Error ? error.message : 'Kullanıcı şifresi yenilenemedi.');
+        } finally {
+            setResettingPasswordUserId(null);
+        }
     };
 
     // --- UNIVERSITY LOGIC ---
@@ -2176,6 +2222,7 @@ const Settings: React.FC<{
                              const canManage = canManageUser(user);
                             const isUpdatingStatus = updatingUserStatusId === user.id;
                             const isDeleting = deletingUserId === user.id;
+                            const isResettingPassword = resettingPasswordUserId === user.id;
                             return (
                                 <tr key={user.id} className="hover:bg-slate-50/50 transition-colors">
                                     <td className="px-6 py-4">
@@ -2246,7 +2293,22 @@ const Settings: React.FC<{
                                         </button>
                                     </td>
                                     <td className="px-6 py-4 text-right">
-                                        <div className="flex items-center justify-end gap-2">
+                                         <div className="flex items-center justify-end gap-2">
+                                             {canManage && !isCurrentUser && (
+                                                 <button
+                                                     onClick={() => {
+                                                         setPasswordResetTarget(user);
+                                                         setPasswordResetValue('');
+                                                         setPasswordResetConfirmation('');
+                                                     }}
+                                                     disabled={resettingPasswordUserId !== null}
+                                                     title="Kullanıcı şifresini yeniden oluştur"
+                                                     aria-label={`${user.full_name} kullanıcısının şifresini yeniden oluştur`}
+                                                     className="p-2 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                                                 >
+                                                     {isResettingPassword ? <Loader2 className="h-4 w-4 animate-spin" /> : <Key className="h-4 w-4" />}
+                                                 </button>
+                                             )}
                                              {canManage && !isCurrentUser && (
                                                  <button
                                                      onClick={() => openEditUserModal(user)}
@@ -3609,7 +3671,7 @@ const Settings: React.FC<{
                                                     <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-sm">
                                                         <div className="flex items-center gap-2 mb-2">
                                                             <FileText className="w-4 h-4 text-slate-400" />
-                                                            <span className="font-bold text-sm text-slate-700">Foundation (Hazırlık) Programları</span>
+                                                            <span className="font-bold text-sm text-slate-700">Dil Hazırlığı ve Foundation (Bölüm Hazırlığı)</span>
                                                         </div>
                                                         {isEditingCountry ? (
                                                             <textarea rows={2} value={countryForm.foundationRequirements || ''} onChange={e => updateCountryField('foundationRequirements', e.target.value)} className="w-full text-sm border p-2 rounded" placeholder="Örn: Türk lise diplomaları için 1 yıl zorunlu" />
@@ -4292,6 +4354,8 @@ const Settings: React.FC<{
             return (
                 prog.name?.toLowerCase().includes(search) ||
                 prog.universityName?.toLowerCase().includes(search) ||
+                prog.country?.toLowerCase().includes(search) ||
+                prog.campus?.toLowerCase().includes(search) ||
                 prog.mainDegreeName?.toLowerCase().includes(search)
             );
         });
@@ -4346,8 +4410,8 @@ const Settings: React.FC<{
                             onClick={() => {
                                 setUniversityProgramForm({
                                     id: '', universityId: '', type: 'Bachelor', name: '', url: '', 
-                                    mainDegreeId: '', mainDegree2Id: '', mainDegree3Id: '',
-                                    language: '', tuitionRange: ''
+                                     mainDegreeId: '', mainDegree2Id: '', mainDegree3Id: '',
+                                     country: '', campus: '', language: '', tuitionRange: ''
                                 });
                                 setSelectedProgramFilterCountry('');
                                 setIsUniversityProgramModalOpen(true);
@@ -4381,8 +4445,9 @@ const Settings: React.FC<{
                         <table className="w-full text-left border-collapse">
                             <thead>
                                 <tr className="bg-slate-50/80 sticky top-0 z-10 border-b border-slate-100">
-                                    <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Üniversite</th>
-                                    <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Bölüm Adı</th>
+                                     <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Üniversite</th>
+                                     <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Ülke / Kampüs</th>
+                                     <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Bölüm Adı</th>
                                     <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Bölüm Gruplandırma (Max 3)</th>
                                     <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Dil & Bütçe</th>
                                     <th className="px-6 py-4 text-[10px] font-black text-slate-400 uppercase tracking-widest text-right">İşlemler</th>
@@ -4390,9 +4455,9 @@ const Settings: React.FC<{
                             </thead>
                             <tbody className="divide-y divide-slate-100">
                                 {isLoadingUniversityPrograms ? (
-                                    <tr><td colSpan={5} className="py-20 text-center"><Loader2 className="w-8 h-8 animate-spin mx-auto text-indigo-500" /></td></tr>
-                                ) : filteredPrograms.length === 0 ? (
-                                    <tr><td colSpan={5} className="py-20 text-center text-slate-500">Sonuç bulunamadı.</td></tr>
+                                     <tr><td colSpan={6} className="py-20 text-center"><Loader2 className="w-8 h-8 animate-spin mx-auto text-indigo-500" /></td></tr>
+                                 ) : filteredPrograms.length === 0 ? (
+                                     <tr><td colSpan={6} className="py-20 text-center text-slate-500">Sonuç bulunamadı.</td></tr>
                                 ) : filteredPrograms.map(prog => (
                                     <tr key={prog.id} className="hover:bg-slate-50/50 transition-colors group">
                                         <td className="px-6 py-4">
@@ -4402,8 +4467,12 @@ const Settings: React.FC<{
                                                 </div>
                                                 <div className="text-sm font-bold text-slate-700">{prog.universityName}</div>
                                             </div>
-                                        </td>
-                                        <td className="px-6 py-4">
+                                         </td>
+                                         <td className="px-6 py-4">
+                                             <div className="text-xs font-bold text-slate-700">{prog.country || '-'}</div>
+                                             <div className="mt-1 text-[10px] text-slate-400">{prog.campus || '-'}</div>
+                                         </td>
+                                         <td className="px-6 py-4">
                                             <div>
                                                 <div className="font-bold text-slate-800">{prog.name}</div>
                                                 {prog.url && (
@@ -4449,9 +4518,7 @@ const Settings: React.FC<{
                                                     onClick={() => {
                                                         // Try to find the university's primary country to pre-set the filter
                                                         const uni = universities.find(u => u.id === prog.universityId);
-                                                        if (uni && uni.countries && uni.countries.length > 0) {
-                                                            setSelectedProgramFilterCountry(uni.countries[0]);
-                                                        }
+                                                         setSelectedProgramFilterCountry(prog.country || uni?.countries?.[0] || '');
                                                         setUniversityProgramForm({...prog});
                                                         setIsUniversityProgramModalOpen(true);
                                                     }}
@@ -5430,10 +5497,13 @@ const Settings: React.FC<{
                         }} className="p-6 space-y-4">
                              <div className="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Ülke Filtresi</label>
+                                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Ülke</label>
                                     <select 
                                         value={selectedProgramFilterCountry} 
-                                        onChange={e => setSelectedProgramFilterCountry(e.target.value)}
+                                        onChange={e => {
+                                            setSelectedProgramFilterCountry(e.target.value);
+                                            setUniversityProgramForm({ ...universityProgramForm, country: e.target.value });
+                                        }}
                                         className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none text-sm bg-slate-50"
                                     >
                                         <option value="">Tüm Ülkeler</option>
@@ -5445,7 +5515,19 @@ const Settings: React.FC<{
                                     <select
                                         required
                                         value={universityProgramForm.universityId} 
-                                        onChange={e => setUniversityProgramForm({...universityProgramForm, universityId: e.target.value})}
+                                        onChange={e => {
+                                            const selectedUniversity = universities.find(uni => uni.id === e.target.value);
+                                            const country = selectedProgramFilterCountry || selectedUniversity?.countries?.[0] || '';
+                                            setSelectedProgramFilterCountry(country);
+                                            setUniversityProgramForm({
+                                                ...universityProgramForm,
+                                                universityId: e.target.value,
+                                                country,
+                                                campus: selectedUniversity?.campuses?.includes(universityProgramForm.campus || '')
+                                                    ? universityProgramForm.campus
+                                                    : selectedUniversity?.campuses?.[0] || '',
+                                            });
+                                        }}
                                         className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none text-sm"
                                     >
                                         <option value="">Üniversite Seçiniz</option>
@@ -5455,9 +5537,25 @@ const Settings: React.FC<{
                                         }
                                     </select>
                                 </div>
-                            </div>
+                             </div>
 
-                            <div className="grid grid-cols-3 gap-4">
+                             <div>
+                                 <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Kampüs</label>
+                                 <input
+                                     value={universityProgramForm.campus || ''}
+                                     onChange={e => setUniversityProgramForm({ ...universityProgramForm, campus: e.target.value })}
+                                     list="university-program-campus-options"
+                                     className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none text-sm"
+                                     placeholder="Kampüs adı"
+                                 />
+                                 <datalist id="university-program-campus-options">
+                                     {(universities.find(uni => uni.id === universityProgramForm.universityId)?.campuses || []).map(campus => (
+                                         <option key={campus} value={campus} />
+                                     ))}
+                                 </datalist>
+                             </div>
+
+                             <div className="grid grid-cols-3 gap-4">
                                 <div className="col-span-1">
                                     <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Bölüm Türü</label>
                                     <select 
@@ -5834,6 +5932,39 @@ const Settings: React.FC<{
                             </div>
                         </form>
                     </div>
+                </div>
+            )}
+
+            {passwordResetTarget && (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/55 px-4 py-6 backdrop-blur-sm">
+                    <form onSubmit={resetUserPassword} className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+                        <div className="flex items-start justify-between gap-4">
+                            <div>
+                                <h2 className="text-xl font-bold text-slate-900">Şifreyi Yeniden Oluştur</h2>
+                                <p className="mt-1 text-sm text-slate-500">{passwordResetTarget.full_name} için yeni giriş şifresi belirleyin.</p>
+                            </div>
+                            <button type="button" onClick={() => setPasswordResetTarget(null)} className="rounded-full p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Şifre penceresini kapat">
+                                <X className="h-5 w-5" />
+                            </button>
+                        </div>
+                        <div className="mt-6 space-y-4">
+                            <label className="block">
+                                <span className="mb-1 block text-sm font-semibold text-slate-700">Yeni Şifre</span>
+                                <input required minLength={6} maxLength={128} type="password" autoComplete="new-password" value={passwordResetValue} onChange={event => setPasswordResetValue(event.target.value)} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20" />
+                            </label>
+                            <label className="block">
+                                <span className="mb-1 block text-sm font-semibold text-slate-700">Yeni Şifre Tekrar</span>
+                                <input required minLength={6} maxLength={128} type="password" autoComplete="new-password" value={passwordResetConfirmation} onChange={event => setPasswordResetConfirmation(event.target.value)} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20" />
+                            </label>
+                        </div>
+                        <div className="mt-6 flex justify-end gap-3 border-t border-slate-100 pt-5">
+                            <button type="button" onClick={() => setPasswordResetTarget(null)} className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100">İptal</button>
+                            <button type="submit" disabled={resettingPasswordUserId !== null} className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2 text-sm font-bold text-white hover:bg-amber-600 disabled:cursor-wait disabled:opacity-60">
+                                {resettingPasswordUserId ? <Loader2 className="h-4 w-4 animate-spin" /> : <Key className="h-4 w-4" />}
+                                Şifreyi Yenile
+                            </button>
+                        </div>
+                    </form>
                 </div>
             )}
 

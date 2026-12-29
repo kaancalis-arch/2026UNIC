@@ -21,6 +21,43 @@ export function canManageDirectTarget(actor: ManagementActor, target: Management
   return !!actor.branch_id && target.branch_id === actor.branch_id;
 }
 
+export function canManageTargetInHierarchy(
+  actor: ManagementActor,
+  target: ManagementTarget,
+  users: ManagementTarget[],
+): boolean {
+  if (!target.id || target.id === actor.id) return false;
+  if (actor.role === 'Super Admin') return true;
+  if (actor.role !== 'Admin') return canManageDirectTarget(actor, target);
+  if (target.role === 'Super Admin') return false;
+
+  const usersById = new Map(users.filter(user => user.id).map(user => [user.id as string, user]));
+  const visited = new Set<string>();
+  let parentId = target.parent_user_id;
+  while (parentId && !visited.has(parentId)) {
+    if (parentId === actor.id) return true;
+    visited.add(parentId);
+    parentId = usersById.get(parentId)?.parent_user_id ?? null;
+  }
+  return false;
+}
+
+export async function canManageTarget(
+  admin: { from: (table: string) => any },
+  actor: ManagementActor,
+  target: ManagementTarget,
+): Promise<boolean> {
+  if (actor.role !== 'Admin') return canManageTargetInHierarchy(actor, target, []);
+  const { data, error } = await admin
+    .from('system_users')
+    .select('id, role, branch_id, parent_user_id');
+  if (error) {
+    console.error('Kullanıcı yönetim hiyerarşisi okunamadı:', error);
+    throw new SafeError('INTERNAL_ERROR', 'Kullanıcı hiyerarşisi doğrulanamadı.', 500);
+  }
+  return canManageTargetInHierarchy(actor, target, data ?? []);
+}
+
 export function canUpdateTargetFields(actorRole: string, fields: string[]): boolean {
   if (actorRole === 'Super Admin' || actorRole === 'Admin') return true;
   if (actorRole === 'Şube Müdürü') {

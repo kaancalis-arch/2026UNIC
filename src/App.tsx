@@ -27,7 +27,7 @@ import MyRoadmap from './pages/MyRoadmap';
 import MyFiles from './pages/MyFiles';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import TermsOfService from './pages/TermsOfService';
-import { Student, UniversityData, UniversitySearchFilters } from './types';
+import { PipelineStage, Student, UniversityData, UniversitySearchFilters } from './types';
 import { useAuth } from './auth/AuthContext';
 import { canAccessPage, getDefaultPage } from './auth/permissions';
 import { studentService } from './services/studentService';
@@ -105,7 +105,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (!currentUser || currentUser.role === 'Öğrenci') return;
-    const prefetch = () => void studentService.getAll().catch(error => {
+    const prefetch = () => void studentService.getList().catch(error => {
       console.warn('Öğrenci verileri arka planda önceden yüklenemedi.', error);
     });
     const timeoutId = globalThis.setTimeout(prefetch, 300);
@@ -126,11 +126,13 @@ const App: React.FC = () => {
 
   const handleStudentSelect = (student: Student, options?: { openDetailedAnalysis?: boolean }) => {
     setSelectedStudent(student);
+    setStudentStageFilter(student.pipelineStage === PipelineStage.FOLLOW ? PipelineStage.ANALYSE : student.pipelineStage);
     setOpenStudentDetailedAnalysis(!!options?.openDetailedAnalysis);
     setCurrentPage('student-detail');
   };
 
-  const handleBackToStudents = () => {
+  const handleBackToStudents = (stage?: PipelineStage) => {
+    if (stage) setStudentStageFilter(stage === PipelineStage.FOLLOW ? PipelineStage.ANALYSE : stage);
     setSelectedStudent(null);
     setOpenStudentDetailedAnalysis(false);
     setCurrentPage('students');

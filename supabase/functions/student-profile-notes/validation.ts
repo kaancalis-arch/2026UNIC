@@ -15,7 +15,12 @@ export type StudentNoteTarget = {
 
 export type StudentProfileNotesPayload =
   | { operation: "list_notes"; student_id: string }
-  | { operation: "create_note"; student_id: string; text: string }
+  | {
+    operation: "create_note";
+    student_id: string;
+    text: string;
+    note_type: "reminder" | "information";
+  }
   | {
     operation: "set_completed";
     student_id: string;
@@ -33,7 +38,7 @@ const operationFields: Record<
   Set<string>
 > = {
   list_notes: new Set(["operation", "student_id"]),
-  create_note: new Set(["operation", "student_id", "text"]),
+  create_note: new Set(["operation", "student_id", "text", "note_type"]),
   set_completed: new Set(["operation", "student_id", "note_id", "completed"]),
   set_reminder_date: new Set(["operation", "student_id", "reminder_date"]),
 };
@@ -110,10 +115,18 @@ export function parseStudentProfileNotesPayload(
     return { operation: input.operation, student_id: studentId };
   }
   if (input.operation === "create_note") {
+    if (input.note_type !== "reminder" && input.note_type !== "information") {
+      throw new SafeError(
+        "VALIDATION_ERROR",
+        "Not türü hatırlatma veya bilgi olmalıdır.",
+        400,
+      );
+    }
     return {
       operation: input.operation,
       student_id: studentId,
       text: normalizeNoteText(input.text),
+      note_type: input.note_type,
     };
   }
   if (input.operation === "set_completed") {

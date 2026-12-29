@@ -6,6 +6,7 @@ type EdgeNote = {
   id: string;
   student_id: string;
   text: string;
+  note_type?: 'reminder' | 'information';
   completed: boolean;
   author_id: string;
   author_name: string;
@@ -22,6 +23,8 @@ type EdgeResponse = {
   note?: unknown;
   reminder_date?: unknown;
 };
+
+const LEGACY_INFORMATION_PREFIX = '[[BILGI_NOTU]] ';
 
 const EDGE_ERROR_MESSAGES: Record<string, string> = {
   UNAUTHORIZED: 'Oturumunuz sona erdi. Lütfen yeniden giriş yapın.',
@@ -69,7 +72,9 @@ function isEdgeNote(value: unknown): value is EdgeNote {
   if (!value || typeof value !== 'object') return false;
   const note = value as Record<string, unknown>;
   return typeof note.id === 'string' && typeof note.student_id === 'string' &&
-    typeof note.text === 'string' && typeof note.completed === 'boolean' &&
+    typeof note.text === 'string' &&
+    (note.note_type === undefined || note.note_type === 'reminder' || note.note_type === 'information') &&
+    typeof note.completed === 'boolean' &&
     typeof note.author_id === 'string' && typeof note.author_name === 'string' &&
     typeof note.created_at === 'string' && typeof note.updated_at === 'string' &&
     (note.completed_at === null || typeof note.completed_at === 'string') &&
@@ -77,10 +82,12 @@ function isEdgeNote(value: unknown): value is EdgeNote {
 }
 
 function mapNote(note: EdgeNote): StudentProfileNote {
+  const isLegacyInformationNote = note.note_type === undefined && note.text.startsWith(LEGACY_INFORMATION_PREFIX);
   return {
     id: note.id,
     studentId: note.student_id,
-    text: note.text,
+    text: isLegacyInformationNote ? note.text.slice(LEGACY_INFORMATION_PREFIX.length) : note.text,
+    noteType: note.note_type || (isLegacyInformationNote ? 'information' : 'reminder'),
     completed: note.completed,
     authorId: note.author_id,
     authorName: note.author_name,
@@ -105,9 +112,19 @@ export const studentProfileNoteService = {
     return response.notes.map(mapNote);
   },
 
-  async create(studentId: string, text: string): Promise<StudentProfileNote> {
-    const response = await invoke({ operation: 'create_note', student_id: studentId, text });
-    return requireNote(response.note);
+  async create(studentId: string, text: string, noteType: StudentProfileNote['noteType']): Promise<StudentProfileNote> {
+    try {
+      const response = await invoke({ operation: 'create_note', student_id: studentId, text, note_type: noteType });
+      return requireNote(response.note);
+    } catch (error) {
+      // The production function may briefly be one version behind the frontend.
+      // Preserve the type in the text until the note_type migration is deployed.
+      if (!(error instanceof Error) || error.message !== EDGE_ERROR_MESSAGES.VALIDATION_ERROR) throw error;
+      const legacyText = noteType === 'information' ? `${LEGACY_INFORMATION_PREFIX}${text}` : text;
+      const response = await invoke({ operation: 'create_note', student_id: studentId, text: legacyText });
+      const note = requireNote(response.note);
+      return noteType === 'information' ? { ...note, text, noteType } : note;
+    }
   },
 
   async setCompleted(studentId: string, noteId: string, completed: boolean): Promise<StudentProfileNote> {

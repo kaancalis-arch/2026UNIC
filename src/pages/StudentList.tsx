@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import ReactDOM from 'react-dom';
 import { motion } from 'framer-motion';
 import { studentService } from '../services/studentService';
@@ -20,7 +20,6 @@ import {
     GraduationCap, BookOpen, Coins, Activity, BrainCircuit, Flag,
     Download, Upload, FileDown, Sun, MessageCircle, Star, Briefcase, Loader2
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
 import { getFlagEmoji, getCountryCode } from '../utils/countryUtils';
 import { formatTitleCase } from '../lib/utils';
 import LanguageExamFields from '../components/LanguageExamFields';
@@ -98,7 +97,8 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
     const [tuitionRanges, setTuitionRanges] = useState<string[]>([]);
     const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-    const handleExportExcel = () => {
+    const handleExportExcel = async () => {
+        const XLSX = await import('xlsx');
         const exportData = students.map(s => ({
             'Ad': s.firstName,
             'Soyad': s.lastName,
@@ -124,6 +124,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         const reader = new FileReader();
         reader.onload = async (event) => {
             try {
+                const XLSX = await import('xlsx');
                 const data = new Uint8Array(event.target?.result as ArrayBuffer);
                 const workbook = XLSX.read(data, { type: 'array' });
                 const firstSheetName = workbook.SheetNames[0];
@@ -154,7 +155,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                             dob: row['Doğum Tarihi'] || null,
                             schoolName: String(row['Okul'] || '').trim(),
                             currentGrade: String(row['Sınıf'] || '').trim(),
-                            pipelineStage: PipelineStage.FOLLOW,
+                            pipelineStage: PipelineStage.ANALYSE,
                             reminderDate: todayIso,
                             targetPrograms: [],
                             analysis: {
@@ -179,7 +180,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                 }
 
                 alert(`${successCount} öğrenci başarıyla eklendi. ${failCount} hata oluştu.`);
-                setStudents(await studentService.getAll());
+                setStudents(await studentService.getList(true));
             } catch (error) {
                 console.error('Excel import error:', error);
                 alert('Excel dosyası okunurken bir hata oluştu.');
@@ -251,7 +252,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
             return initialStageFilter as PipelineStage;
         }
 
-        return PipelineStage.FOLLOW;
+        return PipelineStage.ANALYSE;
     };
 
     const [activeStageTab, setActiveStageTab] = useState<PipelineStage>(getInitialStage);
@@ -273,6 +274,8 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
     const [newStudentPrimaryId, setNewStudentPrimaryId] = useState('');
     const [newStudentRepresentativeId, setNewStudentRepresentativeId] = useState('');
     const [isLoadingAssignmentOptions, setIsLoadingAssignmentOptions] = useState(false);
+    const [openingStudentId, setOpeningStudentId] = useState<string | null>(null);
+    const [visibleStudentCount, setVisibleStudentCount] = useState(50);
 
     const resetNewStudentAssignment = () => {
         const defaultPrimaryId = currentUser && PRIMARY_ASSIGNMENT_ROLES.has(currentUser.role)
@@ -488,7 +491,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
     const loadStudents = async () => {
         setIsLoading(true);
         try {
-            const data = await studentService.getAll();
+            const data = await studentService.getList();
             setStudents(data);
         } catch (error: any) {
             const msg = error?.message || JSON.stringify(error);
@@ -833,7 +836,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                 ...formData,
                 dob: sanitizedDob,
                 reminderDate: todayIso,
-                pipelineStage: PipelineStage.FOLLOW,
+                pipelineStage: PipelineStage.ANALYSE,
                 targetCountries: [],
                 interests: [],
                 budget: 0,
@@ -865,9 +868,30 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         }
     };
 
-    const openAnalysisModal = async (student: Student, e: React.MouseEvent) => {
+    const openStudentDetail = async (student: Student) => {
+        if (openingStudentId) return;
+        setOpeningStudentId(student.id);
+        try {
+            onSelectStudent(await studentService.getById(student.id));
+        } catch (error: any) {
+            alert(error?.message || 'Öğrenci profili yüklenemedi.');
+        } finally {
+            setOpeningStudentId(null);
+        }
+    };
+
+    const openAnalysisModal = async (studentSummary: Student, e: React.MouseEvent) => {
         e.stopPropagation();
-        
+        setOpeningStudentId(studentSummary.id);
+        let student: Student;
+        try {
+            student = await studentService.getById(studentSummary.id);
+        } catch (error: any) {
+            alert(error?.message || 'Öğrenci analizi yüklenemedi.');
+            setOpeningStudentId(null);
+            return;
+        }
+
         let prefs = { ...(student.analysis?.preferences || {}) };
 
         const hasLegacyUndecidedPreference = prefs.program1Category === 'kararsiz'
@@ -944,6 +968,7 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         setGpaError('');
 
         setIsAnalysisModalOpen(true);
+        setOpeningStudentId(null);
     };
 
     const refreshAnalysisDocuments = async () => {
@@ -2317,15 +2342,22 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
         </div>
     );
 
-    const filteredStudents = students.filter(student => {
+    const filteredStudents = useMemo(() => students.filter(student => {
         const normalizedSearchQuery = normalizeSearchValue(searchQuery);
         const searchableText = getStudentSearchableText(student);
         const matchesSearch = !normalizedSearchQuery || searchableText.includes(normalizedSearchQuery);
-        const matchesStage = student.pipelineStage === activeStageTab;
+        const matchesStage = student.pipelineStage === activeStageTab
+            || (activeStageTab === PipelineStage.ANALYSE && student.pipelineStage === PipelineStage.FOLLOW);
         const matchesReminderDate = matchesReminderFilter(student.reminderDate);
 
         return matchesSearch && matchesStage && matchesReminderDate;
-    });
+    }), [students, searchQuery, activeStageTab, showFutureReminderFilter, futureReminderUntil]);
+
+    useEffect(() => {
+        setVisibleStudentCount(50);
+    }, [searchQuery, activeStageTab, showFutureReminderFilter, futureReminderUntil]);
+
+    const visibleStudents = filteredStudents.slice(0, visibleStudentCount);
 
     if (isLoading) {
         return (
@@ -2450,7 +2482,6 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
             {/* Stage Tabs */}
             <div className="flex gap-8 border-b border-slate-200 mb-2">
                 {[
-                    { id: PipelineStage.FOLLOW, label: 'FOLLOW' },
                     { id: PipelineStage.ANALYSE, label: 'ANALYSE' },
                     { id: PipelineStage.PROCESS, label: 'PROCESS' },
                     { id: PipelineStage.ENROLLMENT, label: 'ENROLLMENT' },
@@ -2485,14 +2516,14 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                        {filteredStudents.map((student) => (
+                        {visibleStudents.map((student) => (
                             (() => {
                                 const reminderMeta = getReminderMeta(student.reminderDate);
                                 return (
                                     <tr
                                         key={student.id}
                                         className="group hover:bg-indigo-50/30 transition-all cursor-pointer"
-                                        onClick={() => onSelectStudent(student)}
+                                        onClick={() => void openStudentDetail(student)}
                                     >
                                         <td className="py-4 pl-6">
                                             <div>
@@ -2629,7 +2660,9 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                                                 >
                                                     <Trash2 className="w-4 h-4" />
                                                 </button>
-                                                <ChevronRight className="w-4 h-4 text-slate-300 ml-2" />
+                                                    {openingStudentId === student.id
+                                                        ? <Loader2 className="w-4 h-4 text-indigo-500 ml-2 animate-spin" />
+                                                        : <ChevronRight className="w-4 h-4 text-slate-300 ml-2" />}
                                             </div>
                                         </td>
                                     </tr>
@@ -2641,6 +2674,17 @@ const StudentList: React.FC<StudentListProps> = ({ onSelectStudent, initialStage
                 {filteredStudents.length === 0 && (
                     <div className="p-10 text-center text-slate-500 bg-slate-50">
                         <p>No students found matching your criteria.</p>
+                    </div>
+                )}
+                {visibleStudents.length < filteredStudents.length && (
+                    <div className="flex justify-center border-t border-slate-100 p-4">
+                        <button
+                            type="button"
+                            onClick={() => setVisibleStudentCount(count => count + 50)}
+                            className="rounded-xl border border-slate-200 bg-white px-5 py-2 text-sm font-semibold text-indigo-600 hover:bg-indigo-50"
+                        >
+                            Daha fazla göster ({filteredStudents.length - visibleStudents.length} öğrenci)
+                        </button>
                     </div>
                 )}
             </div>

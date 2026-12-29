@@ -16,7 +16,6 @@ import {
   CheckCircle,
   UserRoundCog,
   FolderOpen,
-  Settings2,
 } from 'lucide-react';
 import { SystemUser, UserRole } from '../types';
 import { canAccessPage } from '../auth/permissions';
@@ -56,6 +55,23 @@ const Sidebar: React.FC<SidebarProps> = ({
   isMobileOpen,
   onMobileClose,
 }: SidebarProps) => {
+  const getSystemSettingsItems = (): NavItem[] => {
+    const items: NavItem[] = [];
+    if (canAccessPage(currentUser, 'settings')) {
+      items.push({ id: 'settings', label: 'Genel Ayarlar', icon: SettingsIcon });
+    }
+    if (canAccessPage(currentUser, 'student-assignments')) {
+      items.push({ id: 'student-assignments', label: 'Öğrenci Atamaları', icon: UserRoundCog });
+    }
+    if (canAccessPage(currentUser, 'university-research')) {
+      items.push({ id: 'university-research', label: 'Üniversite Araştırma', icon: ResearchIcon });
+    }
+    if (canAccessPage(currentUser, 'user-management') && !canAccessPage(currentUser, 'settings')) {
+      items.push({ id: 'user-management', label: 'Kullanıcı Yönetimi', icon: Users });
+    }
+    return items;
+  };
+
   const getNavItems = (): NavItem[] => {
     const role = currentUser.role;
     const baseItems: NavItem[] = [];
@@ -89,20 +105,6 @@ const Sidebar: React.FC<SidebarProps> = ({
       ]
     });
 
-    const systemItems: NavItem[] = [];
-    if (canAccessPage(currentUser, 'student-assignments')) {
-      systemItems.push({ id: 'student-assignments', label: 'Öğrenci Atamaları', icon: UserRoundCog });
-    }
-    if (canAccessPage(currentUser, 'university-research')) {
-      systemItems.push({ id: 'university-research', label: 'Üniversite Araştırma', icon: ResearchIcon });
-    }
-    if (canAccessPage(currentUser, 'user-management') && !canAccessPage(currentUser, 'settings')) {
-      systemItems.push({ id: 'user-management', label: 'Kullanıcı Yönetimi', icon: Users });
-    }
-    if (systemItems.length > 0) {
-      baseItems.push({ id: 'system', label: 'Sistem', icon: Settings2, subItems: systemItems });
-    }
-
     return baseItems
       .map((item) => ({
         ...item,
@@ -112,7 +114,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const navItems = getNavItems();
-  const [expandedItems, setExpandedItems] = React.useState<string[]>(['visa', 'system']);
+  const systemSettingsItems = getSystemSettingsItems();
+  const [expandedItems, setExpandedItems] = React.useState<string[]>([]);
 
   const activeMenuPage = ({
     'student-detail': 'students',
@@ -217,16 +220,47 @@ const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className={`space-y-2 border-t border-slate-800 p-4 transition-all duration-300 ${isCollapsed ? 'md:px-2' : ''}`}>
-        {canAccessPage(currentUser, 'settings') && (
-          <button
-            onClick={() => setPage('settings')}
-            title={isCollapsed ? 'Sistem Ayarları' : ''}
-            aria-current={activeMenuPage === 'settings' ? 'page' : undefined}
-            className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 ring-inset transition-all ${isCollapsed ? 'md:justify-center md:gap-0 md:p-3' : ''} ${activeMenuPage === 'settings' ? 'bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-lg ring-1 ring-indigo-300/60' : 'text-slate-400 hover:bg-indigo-500/20 hover:text-white hover:ring-1 hover:ring-indigo-400/40'}`}
-          >
-            <SettingsIcon className="h-5 w-5 shrink-0" />
-            <span className={`text-sm font-semibold ${isCollapsed ? 'md:hidden' : ''}`}>Sistem Ayarları</span>
-          </button>
+        {systemSettingsItems.length > 0 && (
+          <div className="space-y-1">
+            <button
+              onClick={() => {
+                if (isCollapsed) {
+                  setPage(systemSettingsItems[0].id);
+                } else {
+                  toggleExpand('system-settings');
+                }
+              }}
+              title={isCollapsed ? 'Sistem Ayarları' : ''}
+              aria-current={systemSettingsItems.some(item => item.id === activeMenuPage) ? 'page' : undefined}
+              className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 ring-inset transition-all ${isCollapsed ? 'md:justify-center md:gap-0 md:p-3' : ''} ${systemSettingsItems.some(item => item.id === activeMenuPage) ? 'bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-lg ring-1 ring-indigo-300/60' : 'text-slate-400 hover:bg-indigo-500/20 hover:text-white hover:ring-1 hover:ring-indigo-400/40'}`}
+            >
+              <SettingsIcon className="h-5 w-5 shrink-0" />
+              <span className={`flex-1 text-left text-sm font-semibold ${isCollapsed ? 'md:hidden' : ''}`}>Sistem Ayarları</span>
+              <span className={isCollapsed ? 'md:hidden' : ''}>
+                {expandedItems.includes('system-settings') ? <ChevronDownIcon className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              </span>
+            </button>
+
+            {expandedItems.includes('system-settings') && (
+              <div className={`ml-9 space-y-1 animate-fade-in ${isCollapsed ? 'md:hidden' : ''}`}>
+                {systemSettingsItems.map((item) => {
+                  const ItemIcon = item.icon;
+                  const isActive = activeMenuPage === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => setPage(item.id)}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 ring-inset transition-all duration-200 ${isActive ? 'bg-indigo-500/30 font-semibold text-white ring-1 ring-indigo-400/60' : 'text-slate-400 hover:bg-indigo-500/15 hover:text-white'}`}
+                    >
+                      <ItemIcon className="h-4 w-4 shrink-0" />
+                      <span className="truncate text-sm">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
 
         <div

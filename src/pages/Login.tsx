@@ -58,8 +58,12 @@ const Login = () => {
       setResetMessage(
         'Bu e-posta adresiyle kayıtlı bir hesap varsa şifre sıfırlama bağlantısı gönderildi.',
       );
-    } catch {
-      setError('İstek şu anda tamamlanamadı. Lütfen daha sonra tekrar deneyin.');
+    } catch (caughtError) {
+      setError(
+        caughtError instanceof AuthServiceError
+          ? caughtError.message
+          : 'İstek şu anda tamamlanamadı. Lütfen daha sonra tekrar deneyin.',
+      );
     } finally {
       submitLock.current = false;
       setIsSubmitting(false);

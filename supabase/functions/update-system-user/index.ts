@@ -5,7 +5,7 @@ import { errorResponse, SafeError, successResponse } from '../_shared/safeErrors
 import { assertNoUserDependencies } from '../_shared/userDependencies.ts';
 import {
   assertNotSelfTarget,
-  canManageDirectTarget,
+  canManageTarget,
   canUpdateTargetFields,
 } from '../_shared/systemUserManagement.ts';
 import {
@@ -75,8 +75,8 @@ Deno.serve(async (req) => {
     }
     if (!snapshot) throw new SafeError('TARGET_NOT_FOUND', 'Kullanıcı bulunamadı.', 404);
 
-    if (!canManageDirectTarget(actor, snapshot)) {
-      throw new SafeError('FORBIDDEN', 'Yalnız doğrudan bağlı kullanıcılar yönetilebilir.', 403);
+    if (!(await canManageTarget(admin, actor, snapshot))) {
+      throw new SafeError('FORBIDDEN', 'Bu kullanıcıyı değiştirme yetkiniz bulunmuyor.', 403);
     }
 
     if (actor.role === 'Admin' && snapshot.role === 'Super Admin') {
@@ -158,8 +158,7 @@ Deno.serve(async (req) => {
       let profileQuery = admin
         .from('system_users')
         .update(updates)
-        .eq('id', payload.id)
-        .eq('parent_user_id', actor.id);
+        .eq('id', payload.id);
       if (actor.role !== 'Super Admin' && actor.role !== 'Admin') {
         profileQuery = profileQuery.eq('branch_id', actor.branch_id);
       }
@@ -202,7 +201,7 @@ Deno.serve(async (req) => {
       if (profileError?.code === '23505') {
         throw new SafeError('EMAIL_ALREADY_EXISTS', 'Bu e-posta adresi zaten kayıtlı.', 409);
       }
-      if (!profile) throw new SafeError('FORBIDDEN', 'Kullanıcı artık doğrudan hesabınıza bağlı değil.', 403);
+      if (!profile) throw new SafeError('FORBIDDEN', 'Kullanıcı artık yönetim hiyerarşinizde değil.', 403);
       throw new SafeError('PROFILE_UPDATE_FAILED', 'Kullanıcı profili güncellenemedi.', 400);
     }
 

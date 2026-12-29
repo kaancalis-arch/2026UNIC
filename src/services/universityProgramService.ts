@@ -40,6 +40,8 @@ export const universityProgramService = {
       id: row.id,
       universityId: row.university_id,
       universityName: row.universities?.name,
+      country: row.country,
+      campus: row.campus,
       type: row.type || 'Bachelor',
       name: row.name,
       url: row.url,
@@ -60,6 +62,8 @@ export const universityProgramService = {
 
     const dbPayload: any = {
         university_id: program.universityId,
+        country: program.country || null,
+        campus: program.campus || null,
         name: program.name,
         url: program.url,
         main_degree_id: program.mainDegreeId || null,

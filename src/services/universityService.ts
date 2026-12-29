@@ -23,6 +23,7 @@ const mapUniversityRow = (row: any, fallbackPrograms: UniversityData['programs']
         link: p.url,
         type: p.level === 'master' ? 'Master' : 'Bachelor',
         tuitionRange: p.tuition_range || formatProgramTuitionRange(p),
+        campusLocation: p.campus || '',
         matched_departments: p.matched_departments || [],
         groupNames: [
           p.main_degree?.name,
@@ -52,6 +53,8 @@ export const universityService = {
           tuition_range,
           tuition_budget_range,
           tuition_currency,
+          country,
+          campus,
           matched_departments,
           main_degree:programs!main_degree_id (name),
           main_degree2:programs!main_degree_2_id (name),

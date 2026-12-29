@@ -215,12 +215,6 @@ const Dashboard: React.FC<{
   const stageCards = React.useMemo(() => {
     return [
       {
-        title: 'Follow',
-        stage: PipelineStage.FOLLOW,
-        gradient: 'from-indigo-500 to-indigo-700',
-        badgeClass: 'bg-indigo-50 text-indigo-700',
-      },
-      {
         title: 'Analyse',
         stage: PipelineStage.ANALYSE,
         gradient: 'from-sky-500 to-cyan-700',
@@ -239,7 +233,8 @@ const Dashboard: React.FC<{
         badgeClass: 'bg-emerald-50 text-emerald-700',
       },
     ].map((item) => {
-      const stageStudents = students.filter((student) => student.pipelineStage === item.stage);
+      const stageStudents = students.filter((student) => student.pipelineStage === item.stage
+        || (item.stage === PipelineStage.ANALYSE && student.pipelineStage === PipelineStage.FOLLOW));
       const visibleStageStudents = stageStudents.filter((student) => getReminderMeta(student.reminderDate).isVisible);
       const criticalCount = stageStudents.filter((student) => getReminderMeta(student.reminderDate).isCritical).length;
 

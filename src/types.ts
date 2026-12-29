@@ -83,6 +83,21 @@ export interface UniversitySearchFilters {
   budget: string;
 }
 
+export interface RoadmapGuide {
+  id: string;
+  country: string;
+  programType: string;
+  department: string;
+  overview: string;
+  requirements: string[];
+  deadlines: Array<{ label: string; date: string }>;
+  steps: Array<{ title: string; description: string }>;
+  tuitionInfo: string;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface ParentInfo {
   fullName: string;
   relationship: string;
@@ -105,6 +120,7 @@ export interface StudentProfileNote {
   id: string;
   studentId: string;
   text: string;
+  noteType: 'reminder' | 'information';
   completed: boolean;
   authorId: string;
   authorName: string;
@@ -214,6 +230,31 @@ export interface AnalysisReport {
   documentRequirements?: Record<string, 'required' | 'optional' | 'not_requested'>;
   documentRequirementNotes?: Record<string, string>;
   universityOffers?: UniversityOffer[];
+  /** Only counselor-approved, student-facing interview advice is persisted here. */
+  interviewAdvice?: Record<string, InterviewAdvice>;
+  /** Staff-only interview working notes; the student self-service function never exposes this field. */
+  interviewNotes?: Record<string, InterviewNote>;
+}
+
+export interface InterviewNote {
+  questionId: string;
+  answer: string;
+  rawNote: string;
+  adviceDraft: string;
+  isPrivate: boolean;
+  transferred: boolean;
+  reliable: boolean;
+  updatedAt: string;
+}
+
+export interface InterviewAdvice {
+  questionId: string;
+  question: string;
+  target: string;
+  answer: string;
+  text: string;
+  sourceFingerprint: string;
+  approvedAt: string;
 }
 
 export interface StudentDocument {
@@ -365,6 +406,8 @@ export interface UniversityProgramData {
     id: string;
     universityId: string;
     universityName?: string;
+    country?: string;
+    campus?: string;
     type: 'Bachelor' | 'Master';
     name: string;
     url?: string;

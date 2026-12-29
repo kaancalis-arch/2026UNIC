@@ -12,6 +12,7 @@ export type AuthServiceErrorCode =
   | 'INVALID_PROFILE'
   | 'BRANCH_NOT_FOUND'
   | 'PASSIVE_BRANCH'
+  | 'EMAIL_RATE_LIMIT'
   | 'AUTH_ERROR';
 
 const ERROR_MESSAGES: Record<AuthServiceErrorCode, string> = {
@@ -21,6 +22,7 @@ const ERROR_MESSAGES: Record<AuthServiceErrorCode, string> = {
   INVALID_PROFILE: 'Kullanıcı profiliniz geçersiz. Yöneticinizle iletişime geçin.',
   BRANCH_NOT_FOUND: 'Kullanıcı profilinize bağlı şube bulunamadı.',
   PASSIVE_BRANCH: 'Bağlı olduğunuz şube pasif durumda.',
+  EMAIL_RATE_LIMIT: 'Çok fazla sıfırlama e-postası istendi. Lütfen bir süre bekleyip tekrar deneyin.',
   AUTH_ERROR: 'Kimlik doğrulama işlemi tamamlanamadı. Lütfen tekrar deneyin.'
 };
 
@@ -175,13 +177,19 @@ export async function getCurrentSystemUser(): Promise<SystemUser> {
 
 export async function resetPassword(email: string): Promise<void> {
   const configuredUrl = import.meta.env.VITE_APP_URL?.trim().replace(/\/$/, '');
-  const appUrl = configuredUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  // In the browser, always return to the application instance that initiated
+  // the request. This prevents a development VITE_APP_URL accidentally baked
+  // into a production build from sending recovery links to localhost.
+  const appUrl = typeof window !== 'undefined' ? window.location.origin : configuredUrl;
 
   if (!appUrl) throw new AuthServiceError('AUTH_ERROR');
 
   const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
     redirectTo: `${appUrl}/reset-password`
   });
+  if (error?.status === 429 || error?.code === 'over_email_send_rate_limit') {
+    throw new AuthServiceError('EMAIL_RATE_LIMIT', { cause: error });
+  }
   if (error) throw asAuthServiceError(error);
 }
 
