@@ -115,18 +115,17 @@ export function parseStudentProfileNotesPayload(
     return { operation: input.operation, student_id: studentId };
   }
   if (input.operation === "create_note") {
-    if (input.note_type !== "reminder" && input.note_type !== "information") {
-      throw new SafeError(
-        "VALIDATION_ERROR",
-        "Not türü hatırlatma veya bilgi olmalıdır.",
-        400,
-      );
+    if (input.note_type !== undefined && input.note_type !== "reminder" && input.note_type !== "information") {
+      throw new SafeError("VALIDATION_ERROR", "Not türü hatırlatma veya bilgi olmalıdır.", 400);
     }
+    const legacyPrefix = "[[BILGI_NOTU]] ";
+    const originalText = normalizeNoteText(input.text);
+    const legacyInfo = input.note_type === undefined && originalText.startsWith(legacyPrefix);
     return {
       operation: input.operation,
       student_id: studentId,
-      text: normalizeNoteText(input.text),
-      note_type: input.note_type,
+      text: legacyInfo ? normalizeNoteText(originalText.slice(legacyPrefix.length)) : originalText,
+      note_type: input.note_type === "information" || legacyInfo ? "information" : "reminder",
     };
   }
   if (input.operation === "set_completed") {

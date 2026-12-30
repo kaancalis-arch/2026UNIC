@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../auth/AuthContext';
+import { createRoadmapWorkbook, parseRoadmapExcel, type RoadmapImportEntry } from '../lib/roadmapExcel';
 import { countryService } from '../services/countryService';
 import { interestedProgramService } from '../services/interestedProgramService';
 import { mainDegreeService } from '../services/mainDegreeService';
@@ -74,7 +75,6 @@ const splitPair = (value: string) => {
     ? [value.trim(), ''] as const
     : [value.slice(0, separatorIndex).trim(), value.slice(separatorIndex + 1).trim()] as const;
 };
-const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
 const guideToForm = (guide: RoadmapGuide): GuideForm => ({
   id: guide.id,
@@ -108,11 +108,6 @@ const formToGuide = (form: GuideForm): RoadmapGuide => ({
   isActive: form.isActive,
 });
 
-const readSheet = (workbook: XLSX.WorkBook, name: string) => {
-  const sheet = workbook.Sheets[name];
-  return sheet ? XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' }) : [];
-};
-
 const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
   const { currentUser } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -123,6 +118,8 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [guidesLoaded, setGuidesLoaded] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{ fileName: string; entries: RoadmapImportEntry[] } | null>(null);
   const [showManagement, setShowManagement] = useState(false);
   const [form, setForm] = useState<GuideForm | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -130,12 +127,17 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
   const [selectedProgram, setSelectedProgram] = useState(() => degreeLabels[student?.targetDegree || ''] || '');
   const [selectedDept, setSelectedDept] = useState(() => student?.analysis?.preferences?.program1 || '');
 
-  const canManage = !!currentUser && MANAGER_ROLES.has(currentUser.role);
+  const canManage = !!currentUser && !student && MANAGER_ROLES.has(currentUser.role);
+  const canImport = !!currentUser && !student && [UserRole.SUPER_ADMIN, UserRole.ADMIN].includes(currentUser.role);
 
   const loadGuides = async () => {
     setIsLoading(true);
     try {
       setGuides(await roadmapGuideService.getAll());
+      setGuidesLoaded(true);
+    } catch (error) {
+      setGuidesLoaded(false);
+      setFeedback({ type: 'error', text: 'Yol haritaları sunucudan yüklenemedi. Sayfayı yenileyip tekrar deneyin.' });
     } finally {
       setIsLoading(false);
     }
@@ -157,27 +159,24 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
   }, []);
 
   const activeGuides = useMemo(() => guides.filter(guide => guide.isActive), [guides]);
-  const countries = useMemo(() => uniqueSorted(activeGuides.map(guide => guide.country)), [activeGuides]);
-  const programTypes = useMemo(() => uniqueSorted(activeGuides
-    .filter(guide => !selectedCountry || guide.country === selectedCountry)
-    .map(guide => guide.programType)), [activeGuides, selectedCountry]);
-  const departments = useMemo(() => uniqueSorted(activeGuides
-    .filter(guide => (!selectedCountry || guide.country === selectedCountry) && (!selectedProgram || guide.programType === selectedProgram))
-    .map(guide => guide.department)), [activeGuides, selectedCountry, selectedProgram]);
-  const hasGeneralGuide = useMemo(() => activeGuides.some(guide =>
-    guide.country === selectedCountry && guide.programType === selectedProgram && !guide.department
-  ), [activeGuides, selectedCountry, selectedProgram]);
+  const countries = useMemo(() => uniqueSorted([...systemCountries, ...activeGuides.map(guide => guide.country)]), [activeGuides, systemCountries]);
+  const programTypes = useMemo(() => uniqueSorted([...systemProgramTypes, ...Object.values(degreeLabels), ...activeGuides.filter(guide => !selectedCountry || guide.country === selectedCountry).map(guide => guide.programType)]), [activeGuides, selectedCountry, systemProgramTypes]);
+  const isItaly = normalize(selectedCountry) === normalize('İtalya');
+  const hasGeneralGuide = useMemo(() => activeGuides.some(guide => normalize(guide.country) === normalize(selectedCountry) && normalize(guide.programType) === normalize(selectedProgram) && !guide.department), [activeGuides, selectedCountry, selectedProgram]);
+  const departments = useMemo(() => isItaly ? systemDepartments : (!hasGeneralGuide ? uniqueSorted(activeGuides.filter(guide => normalize(guide.country) === normalize(selectedCountry) && normalize(guide.programType) === normalize(selectedProgram)).map(guide => guide.department)) : []), [isItaly, systemDepartments, activeGuides, selectedCountry, selectedProgram, hasGeneralGuide]);
   const formCountryOptions = useMemo(() => uniqueSorted([...systemCountries, ...guides.map(guide => guide.country)]), [guides, systemCountries]);
-  const formProgramTypeOptions = useMemo(() => uniqueSorted([...systemProgramTypes, ...guides.map(guide => guide.programType)]), [guides, systemProgramTypes]);
-  const formDepartmentOptions = useMemo(() => uniqueSorted([...systemDepartments, ...guides.map(guide => guide.department)]), [guides, systemDepartments]);
+  const formProgramTypeOptions = useMemo(() => uniqueSorted([...systemProgramTypes, ...Object.values(degreeLabels), ...guides.map(guide => guide.programType)]), [guides, systemProgramTypes]);
+  const formDepartmentOptions = useMemo(() => systemDepartments, [systemDepartments]);
 
-  const activeGuide = useMemo(() => activeGuides.find(guide =>
-    guide.country === selectedCountry && guide.programType === selectedProgram && guide.department === selectedDept
-  ), [activeGuides, selectedCountry, selectedProgram, selectedDept]);
+  const activeGuide = useMemo(() => {
+    const matching = activeGuides.filter(guide => normalize(guide.country) === normalize(selectedCountry) && normalize(guide.programType) === normalize(selectedProgram));
+    if (!isItaly) return matching.find(guide => !guide.department) || matching.find(guide => normalize(guide.department) === normalize(selectedDept));
+    return matching.find(guide => normalize(guide.department) === normalize(selectedDept));
+  }, [activeGuides, selectedCountry, selectedProgram, selectedDept, isItaly]);
 
   const saveGuide = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!form) return;
+    if (!form || !canManage || !guidesLoaded) return;
     const guide = formToGuide(form);
     if (!guide.country || !guide.programType || !guide.overview) {
       setFeedback({ type: 'error', text: 'Ülke, program türü ve genel bilgilendirme alanları zorunludur.' });
@@ -207,6 +206,7 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
   };
 
   const deleteGuide = async (guide: RoadmapGuide) => {
+    if (!canManage || !guidesLoaded) return;
     if (!window.confirm(`${guide.country} - ${guide.department} kılavuzu silinecek. Devam edilsin mi?`)) return;
     try {
       await roadmapGuideService.delete(guide.id);
@@ -218,114 +218,33 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
   };
 
   const exportExcel = () => {
-    const workbook = XLSX.utils.book_new();
-    const mainRows = guides.map(guide => ({
-      'Kılavuz Kodu': guide.id,
-      'Kayıt ID': guide.id,
-      'Ülke': guide.country,
-      'Program Türü': guide.programType,
-      'Bölüm': guide.department,
-      'Genel Bilgilendirme': guide.overview,
-      'Maliyet Bilgisi': guide.tuitionInfo,
-      'Durum': guide.isActive ? 'Aktif' : 'Pasif',
-    }));
-    const requirementRows = guides.flatMap(guide => guide.requirements.map((requirement, index) => ({
-      'Kılavuz Kodu': guide.id, 'Sıra': index + 1, 'Kabul Şartı': requirement,
-    })));
-    const deadlineRows = guides.flatMap(guide => guide.deadlines.map((deadline, index) => ({
-      'Kılavuz Kodu': guide.id, 'Sıra': index + 1, 'Başlık': deadline.label, 'Tarih': deadline.date,
-    })));
-    const stepRows = guides.flatMap(guide => guide.steps.map((step, index) => ({
-      'Kılavuz Kodu': guide.id, 'Sıra': index + 1, 'Başlık': step.title, 'Açıklama': step.description,
-    })));
-    const instructions = [
-      { 'Alan': 'Kılavuz Kodu', 'Açıklama': 'Dosya içindeki sayfaları birbirine bağlayan benzersiz kod. Yeni kayıtta örneğin ITALYA-TIP-01 yazabilirsiniz.' },
-      { 'Alan': 'Kayıt ID', 'Açıklama': 'Mevcut kaydı güncellemek için kullanılır. Yeni kayıtta boş bırakılabilir.' },
-      { 'Alan': 'Alt sayfalar', 'Açıklama': 'Kabul Şartları, Kritik Tarihler ve İşlem Basamakları sayfalarında aynı Kılavuz Kodu kullanılmalıdır.' },
-      { 'Alan': 'Durum', 'Açıklama': 'Aktif veya Pasif yazın.' },
-    ];
-
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(mainRows), 'Kılavuzlar');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(requirementRows), 'Kabul Şartları');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(deadlineRows), 'Kritik Tarihler');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(stepRows), 'İşlem Basamakları');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(instructions), 'Açıklama');
-    XLSX.writeFile(workbook, `Kilavuzlar_Yol_Haritalari_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    if (!guidesLoaded || student) return;
+    XLSX.writeFile(createRoadmapWorkbook(canManage ? guides : activeGuides), 'Kilavuzlar_Yol_Haritalari_' + new Date().toISOString().slice(0, 10) + '.xlsx');
   };
-
   const importExcel = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    setIsImporting(true);
-    setFeedback(null);
-
+    const file = event.target.files?.[0]; event.target.value = '';
+    if (!file || !canImport || !guidesLoaded) return;
+    setPendingImport(null); setIsImporting(true); setFeedback(null);
     try {
+      if (!/\.xlsx?$/i.test(file.name) || file.size > 10 * 1024 * 1024) throw new Error('En fazla 10 MB boyutunda .xlsx veya .xls dosyası yükleyin.');
       const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-      const mainRows = readSheet(workbook, 'Kılavuzlar');
-      if (mainRows.length === 0) throw new Error('Excel dosyasında “Kılavuzlar” sayfası veya kayıt bulunamadı. Önce Excel İndir ile şablonu alabilirsiniz.');
-      if (mainRows.length > 500) throw new Error('Tek seferde en fazla 500 kılavuz yüklenebilir.');
-
-      const requirementRows = readSheet(workbook, 'Kabul Şartları');
-      const deadlineRows = readSheet(workbook, 'Kritik Tarihler');
-      const stepRows = readSheet(workbook, 'İşlem Basamakları');
-      const seenCodes = new Set<string>();
-
-      const importedGuides = mainRows.map((row, index): RoadmapGuide => {
-        const code = String(row['Kılavuz Kodu'] || '').trim();
-        if (!code) throw new Error(`Kılavuzlar sayfasında ${index + 2}. satırın Kılavuz Kodu boş.`);
-        if (seenCodes.has(normalize(code))) throw new Error(`“${code}” Kılavuz Kodu birden fazla kullanılmış.`);
-        seenCodes.add(normalize(code));
-
-        const country = String(row['Ülke'] || '').trim();
-        const programType = String(row['Program Türü'] || '').trim();
-        const department = String(row['Bölüm'] || '').trim();
-        const overview = String(row['Genel Bilgilendirme'] || '').trim();
-        if (!country || !programType || !overview) {
-          throw new Error(`${code} kaydında Ülke, Program Türü veya Genel Bilgilendirme eksik.`);
-        }
-
-        const recordId = String(row['Kayıt ID'] || '').trim();
-        const existing = guides.find(guide => guide.id === recordId) || guides.find(guide =>
-          normalize(guide.country) === normalize(country)
-          && normalize(guide.programType) === normalize(programType)
-          && normalize(guide.department) === normalize(department));
-        const rowsForCode = (rows: Record<string, unknown>[]) => rows
-          .filter(item => normalize(item['Kılavuz Kodu']) === normalize(code))
-          .sort((a, b) => Number(a['Sıra'] || 0) - Number(b['Sıra'] || 0));
-
-        return {
-          id: existing?.id || (isUuid(recordId) ? recordId : crypto.randomUUID()),
-          country,
-          programType,
-          department,
-          overview,
-          tuitionInfo: String(row['Maliyet Bilgisi'] || '').trim(),
-          isActive: !['pasif', 'hayır', 'hayir', 'false', '0'].includes(normalize(row['Durum'])),
-          requirements: rowsForCode(requirementRows).map(item => String(item['Kabul Şartı'] || '').trim()).filter(Boolean),
-          deadlines: rowsForCode(deadlineRows).map(item => ({
-            label: String(item['Başlık'] || '').trim(),
-            date: String(item['Tarih'] || '').trim(),
-          })).filter(item => item.label || item.date),
-          steps: rowsForCode(stepRows).map(item => ({
-            title: String(item['Başlık'] || '').trim(),
-            description: String(item['Açıklama'] || '').trim(),
-          })).filter(item => item.title || item.description),
-        };
-      });
-
-      if (!window.confirm(`${importedGuides.length} kılavuz Excel dosyasından kaydedilecek. Devam edilsin mi?`)) return;
-      await roadmapGuideService.upsertMany(importedGuides);
-      await loadGuides();
-      setFeedback({ type: 'success', text: `${importedGuides.length} kılavuz başarıyla içe aktarıldı.` });
-    } catch (error) {
-      setFeedback({ type: 'error', text: error instanceof Error ? error.message : 'Excel dosyası içe aktarılamadı.' });
-    } finally {
-      setIsImporting(false);
-    }
+      const entries = parseRoadmapExcel(workbook, guides, { countries: systemCountries, programTypes: systemProgramTypes, departments: systemDepartments });
+      setPendingImport({ fileName: file.name, entries }); setShowManagement(true);
+    } catch (error) { setFeedback({ type: 'error', text: error instanceof Error ? error.message : 'Excel dosyası okunamadı.' }); }
+    finally { setIsImporting(false); }
   };
-
-  const isSelectionComplete = selectedCountry && selectedProgram && (selectedDept || hasGeneralGuide);
+  const confirmImport = async () => {
+    if (!canImport || !guidesLoaded || !pendingImport) return;
+    const entries = pendingImport.entries; setIsImporting(true); setFeedback(null);
+    try {
+      const count = await roadmapGuideService.upsertMany(entries); setPendingImport(null); await loadGuides();
+      setFeedback({ type: 'success', text: count + ' kılavuz başarıyla içe aktarıldı.' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String((error as { message?: string })?.message || '');
+      setFeedback({ type: 'error', text: message.includes('ROADMAP_IMPORT_STALE') ? 'Kayıtlar bu sırada değişti. Sayfayı yenileyip dosyayı yeniden yükleyin.' : message.includes('ROADMAP_IMPORT_FORBIDDEN') ? 'Excel yükleme yetkiniz yok.' : 'Excel dosyası kaydedilemedi: ' + message });
+    } finally { setIsImporting(false); }
+  };
+  const isSelectionComplete = !!(selectedCountry && selectedProgram && (isItaly ? (selectedDept || hasGeneralGuide) : (hasGeneralGuide || selectedDept || departments.length === 0)));
 
   if (isLoading && guides.length === 0) {
     return <div className="flex h-80 items-center justify-center gap-3 text-slate-500"><Loader2 className="h-6 w-6 animate-spin text-indigo-600" /> Kılavuzlar yükleniyor...</div>;
@@ -338,10 +257,15 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
           <h2 className="text-2xl font-bold uppercase tracking-tight text-slate-800">{student ? 'Yol Haritam' : 'Kılavuzlar & Yol Haritaları'}</h2>
           <p className="font-medium text-slate-500">{student ? 'Profilinizdeki tercihlerle başlayan kişisel eğitim rehberiniz.' : 'Hedef ülkeye ve bölüme göre süreci planlayın.'}</p>
         </div>
-        <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-700">
-          <Map className="h-4 w-4" /> Global Roadmap Module
+        <div className="flex flex-wrap items-center gap-2">
+          {!student && guidesLoaded && <button type="button" onClick={exportExcel} className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-700 hover:bg-emerald-100"><Download className="h-4 w-4" /> Excel İndir</button>}
+          {canImport && <button type="button" onClick={() => { setShowManagement(true); fileInputRef.current?.click(); }} disabled={isImporting || !guidesLoaded} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{isImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />} Excel Yükle</button>}
+          {canImport && <input ref={fileInputRef} type="file" accept=".xlsx,.xls" onChange={importExcel} className="hidden" />}
+          <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-700"><Map className="h-4 w-4" /> Global Roadmap Module</div>
         </div>
       </div>
+
+      {feedback && <div role={feedback.type === 'error' ? 'alert' : 'status'} className={'rounded-xl border px-4 py-3 text-sm font-semibold ' + (feedback.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700')}>{feedback.text}</div>}
 
       {canManage && !student && (
         <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
@@ -352,7 +276,7 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
           >
             <div className="flex items-center gap-3">
               <span className="rounded-xl bg-indigo-500/20 p-2.5 text-indigo-300"><FileSpreadsheet className="h-5 w-5" /></span>
-              <div><h3 className="font-black">Kılavuz Giriş ve Excel Yükleme Modülü</h3><p className="mt-0.5 text-xs text-slate-400">Genel bilgilendirme kayıtlarını tek tek veya toplu yönetin.</p></div>
+              <div><h3 className="font-black">{canImport ? 'Kılavuz Giriş ve Excel Yükleme Modülü' : 'Kılavuz Giriş Modülü'}</h3><p className="mt-0.5 text-xs text-slate-400">Genel bilgilendirme kayıtlarını tek tek veya toplu yönetin.</p></div>
             </div>
             <ChevronDown className={`h-5 w-5 transition ${showManagement ? 'rotate-180' : ''}`} />
           </button>
@@ -360,13 +284,22 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
           {showManagement && (
             <div className="space-y-6 p-5 sm:p-6">
               <div className="flex flex-wrap gap-3">
-                <button type="button" onClick={() => setForm({ ...EMPTY_FORM })} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"><Plus className="h-4 w-4" /> Yeni Kılavuz</button>
-                <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isImporting} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">{isImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4 text-indigo-600" />} Excel Yükle</button>
-                <button type="button" onClick={exportExcel} className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-700 hover:bg-emerald-100"><Download className="h-4 w-4" /> Excel İndir</button>
-                <input ref={fileInputRef} type="file" accept=".xlsx,.xls" onChange={importExcel} className="hidden" />
+                <button type="button" onClick={() => setForm({ ...EMPTY_FORM })} disabled={!guidesLoaded} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"><Plus className="h-4 w-4" /> Yeni Kılavuz</button>
               </div>
-
-              {feedback && <div className={`rounded-xl border px-4 py-3 text-sm font-semibold ${feedback.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>{feedback.text}</div>}
+              {canImport && pendingImport && (
+                <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 space-y-3" role="region" aria-label="Excel içe aktarma önizlemesi">
+                  <h4 className="font-bold text-indigo-950">Excel önizlemesi: {pendingImport.fileName}</h4>
+                  <p className="text-sm text-slate-700">{pendingImport.entries.filter(e => !e.existing).length} yeni, {pendingImport.entries.filter(e => e.existing).length} mevcut kayıt güncellemesi. {pendingImport.entries.filter(e => !e.guide.isActive).length} pasif/taslak, {pendingImport.entries.filter(e => e.guide.isActive).length} aktif kayıt.</p>
+                  <p className="text-sm text-amber-800">Mevcut kayıtların içeriği ve durumu güncellenecek. İnceleme bekleyen pilot satırları pasif kaydedilir. Onaylamadan hiçbir kayıt değişmez.</p>
+                  <ul className="max-h-48 overflow-y-auto divide-y divide-indigo-100 text-sm">
+                    {pendingImport.entries.map(e => <li key={e.guide.id} className="py-1.5">{e.existing ? "Güncelle" : "Yeni"} • {e.guide.country} / {e.guide.programType} / {e.guide.department || "Genel"} • {e.guide.isActive ? "Aktif" : "Pasif"}</li>)}
+                  </ul>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled={isImporting} onClick={() => void confirmImport()} className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Onayla ve Kaydet</button>
+                    <button type="button" disabled={isImporting} onClick={() => setPendingImport(null)} className="rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-700">Vazgeç</button>
+                  </div>
+                </div>
+              )}
 
               {form && (
                 <form onSubmit={saveGuide} className="space-y-5 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-5">
@@ -407,7 +340,7 @@ const Roadmaps: React.FC<{ student?: Student }> = ({ student }) => {
         <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
           <label className="space-y-2"><span className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-slate-400"><Globe className="h-3.5 w-3.5" /> Ülke Seçimi</span><select value={selectedCountry} onChange={event => { setSelectedCountry(event.target.value); setSelectedProgram(''); setSelectedDept(''); }} className="w-full cursor-pointer appearance-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-medium text-slate-700 outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10"><option value="">Seçiniz...</option>{countries.map(country => <option key={country} value={country}>{getFlagEmoji(country)} {country}</option>)}</select></label>
           <label className="space-y-2"><span className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-slate-400"><GraduationCap className="h-3.5 w-3.5" /> Program Türü</span><select value={selectedProgram} onChange={event => { setSelectedProgram(event.target.value); setSelectedDept(''); }} className="w-full cursor-pointer appearance-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-medium text-slate-700 outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10"><option value="">Seçiniz...</option>{programTypes.map(program => <option key={program} value={program}>{program}</option>)}</select></label>
-          <label className="space-y-2"><span className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-slate-400"><BookOpen className="h-3.5 w-3.5" /> Bölüm Seçimi</span><select value={selectedDept} onChange={event => setSelectedDept(event.target.value)} className="w-full cursor-pointer appearance-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-medium text-slate-700 outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10"><option value="">{hasGeneralGuide ? 'Genel Bilgilendirme' : 'Seçiniz...'}</option>{departments.map(department => <option key={department} value={department}>{department}</option>)}</select></label>
+          <label className="space-y-2"><span className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-slate-400"><BookOpen className="h-3.5 w-3.5" /> Bölüm Seçimi</span><select value={selectedDept} disabled={!isItaly && (hasGeneralGuide || departments.length === 0)} onChange={event => setSelectedDept(event.target.value)} className="w-full cursor-pointer appearance-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-medium text-slate-700 outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10"><option value="">{hasGeneralGuide || (!isItaly && departments.length === 0) ? 'Genel Bilgilendirme' : 'Seçiniz...'}</option>{departments.map(department => <option key={department} value={department}>{department}</option>)}</select></label>
         </div>
       </div>
 

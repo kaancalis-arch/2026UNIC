@@ -1,5 +1,6 @@
 import type { RoadmapGuide } from '../types';
 import { supabase } from './supabaseClient';
+import type { RoadmapImportEntry } from '../lib/roadmapExcel';
 
 export const DEFAULT_ROADMAP_GUIDES: RoadmapGuide[] = [
   {
@@ -78,8 +79,7 @@ export const roadmapGuideService = {
       .order('department');
 
     if (error) {
-      console.warn('roadmapGuideService.getAll failed; default guides are shown.', error.message);
-      return DEFAULT_ROADMAP_GUIDES;
+      throw error;
     }
     return (data || []).map(mapRow);
   },
@@ -94,14 +94,14 @@ export const roadmapGuideService = {
     return mapRow(data);
   },
 
-  async upsertMany(guides: RoadmapGuide[]): Promise<RoadmapGuide[]> {
-    if (guides.length === 0) return [];
-    const { data, error } = await supabase
-      .from('roadmap_guides')
-      .upsert(guides.map(toRow), { onConflict: 'id' })
-      .select();
+  async upsertMany(entries: RoadmapImportEntry[]): Promise<number> {
+    if (entries.length === 0) return 0;
+    const { data, error } = await supabase.rpc('import_roadmap_guides_admin', {
+      p_rows: entries.map(entry => ({ ...toRow(entry.guide), expected_updated_at: entry.expectedUpdatedAt })),
+    });
     if (error) throw error;
-    return (data || []).map(mapRow);
+    if (data !== entries.length) throw new Error('İçe aktarılan kayıt sayısı doğrulanamadı.');
+    return data;
   },
 
   async delete(id: string): Promise<void> {
