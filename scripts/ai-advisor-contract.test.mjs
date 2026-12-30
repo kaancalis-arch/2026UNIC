@@ -170,3 +170,35 @@ test('OpenAI provider sends strict structured output without storage and validat
   await assert.rejects(provider.generateReport({systemInstructions:'Test',dataBlock:{}}),e=>e.status===502);
   apiKey='';assert.throws(()=>mockModule.exports.createOpenAIProvider(),e=>e.status===500);
 });
+
+test('meeting extraction requires reviewed text and same-student access before any paid call',async()=>{
+  for (const extra of [{reviewed:false,transcript:'text'}, {reviewed:true,transcript:' '}, {reviewed:true,transcript:'a'.repeat(80001)}]) {
+    const rt=makeRuntime();
+    assert.equal((await rt.send('extract_meeting_notes',{student_id:studentId,...extra})).status,400);
+    assert.ok(!rt.calls.some(x=>x[0]==='provider'||x[0]==='rpc'));
+  }
+  const other=makeRuntime({role:'Danışman',crossBranch:true});
+  assert.equal((await other.send('extract_meeting_notes',{student_id:studentId,reviewed:true,transcript:'Test'})).status,403);
+  assert.ok(!other.calls.some(x=>x[0]==='provider'));
+  const limited=makeRuntime({allowed:false});
+  assert.equal((await limited.send('extract_meeting_notes',{student_id:studentId,reviewed:true,transcript:'Test'})).status,429);
+  assert.ok(!limited.calls.some(x=>x[0]==='provider'));
+});
+test('long reviewed transcript is not truncated; identifiers are redacted and no student report is saved',async()=>{
+  const rt=makeRuntime();
+  const transcript='IELTS '+ 'ö'.repeat(12000)+' tail-sentinel test@example.test';
+  const result=await rt.send('extract_meeting_notes',{student_id:studentId,reviewed:true,transcript});
+  assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.ok(result.body.meeting_notes);
+  const input=rt.calls.find(x=>x[0]==='provider')[1];
+  assert.match(input.dataBlock.reviewed_meeting_transcript,/tail-sentinel/);
+  assert.ok(!JSON.stringify(input).includes('test@example.test'));
+  assert.deepEqual(Object.keys(input.dataBlock),['reviewed_meeting_transcript']);
+  assert.ok(!rt.calls.some(x=>x[0]==='insert'&&x[1]==='ai_advisor_reports'));
+  const audit=rt.calls.find(x=>x[0]==='insert'&&x[1]==='ai_advisor_audit_log')[2];
+  assert.equal(audit.metadata.operation,'extract_meeting_notes');
+  assert.equal(audit.report_id,null);
+  const old=makeRuntime();
+  assert.equal((await old.send('generate_report',{student_id:studentId,report_type:'post_meeting_report',context:{counselor_notes:transcript}})).status,413);
+  assert.ok(!old.calls.some(x=>x[0]==='provider'));
+});

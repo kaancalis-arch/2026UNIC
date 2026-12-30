@@ -13,7 +13,9 @@ export type AIAdvisorContent = {
   warning: string;
 };
 
+export type AIAdvisorUsage = { model: string; input_tokens: number; output_tokens: number; total_tokens: number | null; cached_input_tokens: number | null };
 export type AIAdvisorReport = {
+  usage?: AIAdvisorUsage;
   id: string;
   studentId: string;
   reportType: AIAdvisorReportType;
@@ -70,6 +72,9 @@ type EdgeResponse = {
   rule?: unknown;
   rules?: unknown[];
   provider_test?: AIAdvisorProviderTest;
+  meeting_notes?: AIAdvisorContent;
+  usage?: AIAdvisorUsage;
+  model?: string;
   share_link?: { id: string; token: string; expires_at: string; max_views: number | null };
 };
 
@@ -149,6 +154,11 @@ export const aiAdvisorService = {
     return (response.reports || []).map(mapReport);
   },
 
+  async extractMeetingNotes(studentId: string, transcript: string, reviewed: boolean) {
+    const response = await invoke({ operation: 'extract_meeting_notes', student_id: studentId, transcript, reviewed });
+    if (!response.meeting_notes) throw new Error('Görüşme notları alınamadı.');
+    return { content: response.meeting_notes, usage: response.usage, model: response.model };
+  },
   async generateReport(
     studentId: string,
     reportType: AIAdvisorReportType,
@@ -158,25 +168,25 @@ export const aiAdvisorService = {
       operation: 'generate_report', student_id: studentId, report_type: reportType, context,
     });
     if (!response.report) throw new Error('Oluşturulan rapor alınamadı.');
-    return mapReport(response.report);
+    return { ...mapReport(response.report), usage: response.usage };
   },
 
   async updateDraft(reportId: string, content: AIAdvisorContent): Promise<AIAdvisorReport> {
     const response = await invoke({ operation: 'update_draft', report_id: reportId, content });
     if (!response.report) throw new Error('Güncellenen rapor alınamadı.');
-    return mapReport(response.report);
+    return { ...mapReport(response.report), usage: response.usage };
   },
 
   async approveReport(reportId: string): Promise<AIAdvisorReport> {
     const response = await invoke({ operation: 'approve_report', report_id: reportId });
     if (!response.report) throw new Error('Onaylanan rapor alınamadı.');
-    return mapReport(response.report);
+    return { ...mapReport(response.report), usage: response.usage };
   },
 
   async archiveReport(reportId: string): Promise<AIAdvisorReport> {
     const response = await invoke({ operation: 'archive_report', report_id: reportId });
     if (!response.report) throw new Error('Arşivlenen rapor alınamadı.');
-    return mapReport(response.report);
+    return { ...mapReport(response.report), usage: response.usage };
   },
 
   async createShareLink(
