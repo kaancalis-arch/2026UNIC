@@ -112,6 +112,30 @@ test('cross-branch counselor denied before provider call; unapproved report cann
   const draft=makeRuntime();assert.equal((await draft.send('create_share_link',{report_id:reportId,expires_in_hours:72})).status,409);
 });
 
+test('hidden input from another report type never reaches provider and missing inputs cost nothing', async()=>{
+  const rt=makeRuntime();
+  const result=await rt.send('generate_report',{student_id:studentId,report_type:'pre_meeting_brief',context:{meeting_goal:'Academic planning',counselor_notes:'hidden note',current_score:'6.0'}});
+  assert.equal(result.status,200);
+  assert.deepEqual(rt.calls.find(x=>x[0]==='provider')[1].dataBlock.counselor_context,{meeting_goal:'Academic planning'});
+  for (const type of ['post_meeting_report','language_assessment']) {
+    const missing=makeRuntime();
+    assert.equal((await missing.send('generate_report',{student_id:studentId,report_type:type,context:{meeting_goal:'unrelated'}})).status,400);
+    assert.ok(!missing.calls.some(x=>x[0]==='provider'||x[0]==='rpc'));
+  }
+});
+
+test('advisor edit is persisted and approved without a second provider call',async()=>{
+  const rt=makeRuntime();
+  const generated=await rt.send('generate_report',{student_id:studentId,report_type:'post_meeting_report',context:{counselor_notes:'Synthetic IELTS meeting'}});
+  assert.equal(generated.status,200);
+  const edited={...content,actions:['First follow-up','Second follow-up']};
+  const saved=await rt.send('update_draft',{report_id:reportId,content:edited});
+  assert.equal(saved.status,200);assert.deepEqual(saved.body.report.counselor_content,edited);
+  const approved=await rt.send('approve_report',{report_id:reportId});
+  assert.equal(approved.status,200);assert.equal(approved.body.report.status,'approved');assert.deepEqual(approved.body.report.counselor_content,edited);
+  assert.equal(rt.calls.filter(x=>x[0]==='provider').length,1);
+});
+
 test('approval locks the draft, preventing subsequent edits',async()=>{
   const rt=makeRuntime();assert.equal((await rt.send('approve_report',{report_id:reportId})).status,200);
   assert.equal(rt.report.status,'approved');

@@ -192,7 +192,13 @@ async function generateReport(
 ) {
   const student = await authorizeStudent(admin, actor, requiredUuid(body.student_id, 'student_id'));
   const reportType = requiredReportType(body.report_type);
-  const context = sanitizeContext(body.context);
+  const context = sanitizeContext(body.context, reportType);
+  if (reportType === 'post_meeting_report' && (typeof context.counselor_notes !== 'string' || !context.counselor_notes.trim())) {
+    throw new SafeError('VALIDATION_ERROR', 'G\u00f6r\u00fc\u015fme sonras\u0131 rapor i\u00e7in dan\u0131\u015fman notu zorunludur.', 400);
+  }
+  if (reportType === 'language_assessment' && (parseScore(context.current_score) === null || parseScore(context.target_score) === null)) {
+    throw new SafeError('VALIDATION_ERROR', 'Dil de\u011ferlendirmesi i\u00e7in ge\u00e7erli mevcut ve hedef skor gereklidir.', 400);
+  }
   const deterministicResult = deterministicAssessment(reportType, student, context);
 
   const { data: ruleRows, error: rulesError } = await admin.from('ai_advisor_rules')
@@ -604,7 +610,7 @@ function minimizeStudent(student: StudentRow): Record<string, unknown> {
   return result;
 }
 
-function sanitizeContext(value: unknown): Record<string, string | number | boolean | null> {
+function sanitizeContext(value: unknown, reportType: AdvisorReportType): Record<string, string | number | boolean | null> {
   if (value === undefined) return {};
   if (!isRecord(value)) throw new SafeError('VALIDATION_ERROR', 'context nesne olmalıdır.', 400);
   const allowed = new Set([
@@ -614,8 +620,10 @@ function sanitizeContext(value: unknown): Record<string, string | number | boole
   if (Object.keys(value).some((key) => !allowed.has(key))) {
     throw new SafeError('VALIDATION_ERROR', 'context desteklenmeyen alan içeriyor.', 400);
   }
+  const relevant = new Set(reportType === 'pre_meeting_brief' ? ['meeting_goal'] : reportType === 'post_meeting_report' ? ['counselor_notes'] : ['exam_type', 'current_score', 'target_score', 'target_date', 'weekly_study_hours', 'focus_area']);
   const result: Record<string, string | number | boolean | null> = {};
   for (const [key, item] of Object.entries(value)) {
+    if (!relevant.has(key)) continue;
     if (item === null || typeof item === 'boolean') result[key] = item;
     else if (typeof item === 'number' && Number.isFinite(item)) result[key] = item;
     else if (typeof item === 'string') {

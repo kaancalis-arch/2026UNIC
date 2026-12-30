@@ -4,9 +4,9 @@ import {
   LockKeyhole, MessageSquareText, RefreshCw, Send, ShieldCheck, Sparkles, Unlink,
 } from 'lucide-react';
 import type { Student } from '../types';
+import { type AIAdvisorDraft, toDraftForm, toAdvisorContent, contextForReport } from '../lib/aiAdvisorDraft';
 import {
   aiAdvisorService,
-  type AIAdvisorContent,
   type AIAdvisorContext,
   type AIAdvisorReport,
   type AIAdvisorReportType,
@@ -32,7 +32,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
   });
   const [reports, setReports] = useState<AIAdvisorReport[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
-  const [draft, setDraft] = useState<AIAdvisorContent | null>(null);
+  const [draft, setDraft] = useState<AIAdvisorDraft | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
@@ -59,7 +59,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
   }, [student.id]);
 
   useEffect(() => {
-    setDraft(selected ? cloneContent(selected.counselorContent) : null);
+    setDraft(selected ? toDraftForm(selected.counselorContent) : null);
   }, [selected]);
 
   const replaceReport = (report: AIAdvisorReport) => {
@@ -93,14 +93,14 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
     if (reportType === 'post_meeting_report' && !context.counselor_notes?.trim()) {
       throw new Error('Görüşme sonrası rapor için danışman notu zorunludur.');
     }
-    const report = await aiAdvisorService.generateReport(student.id, reportType, context);
+    const report = await aiAdvisorService.generateReport(student.id, reportType, contextForReport(reportType, context));
     replaceReport(report);
     setNotice('AI taslağı oluşturuldu. Onaylamadan önce mutlaka gözden geçirin.');
   });
 
   const saveDraft = () => run(async () => {
     if (!selected || !draft) return;
-    const report = await aiAdvisorService.updateDraft(selected.id, draft);
+    const report = await aiAdvisorService.updateDraft(selected.id, toAdvisorContent(draft));
     replaceReport(report);
     setNotice('Danışman düzenlemeleri kaydedildi.');
   });
@@ -108,7 +108,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
   const approve = () => run(async () => {
     if (!selected || !draft) return;
     if (!window.confirm('Ekrandaki taslağı kaydedip danışman onayıyla kilitlemek istiyor musunuz? Onaydan sonra içerik değiştirilemez.')) return;
-    const saved = await aiAdvisorService.updateDraft(selected.id, draft);
+    const saved = await aiAdvisorService.updateDraft(selected.id, toAdvisorContent(draft));
     const report = await aiAdvisorService.approveReport(saved.id);
     replaceReport(report);
     setNotice('Rapor onaylandı. Artık salt okunur bağlantı oluşturabilirsiniz.');
@@ -228,7 +228,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
                 onChange={value => setContext(previous => ({ ...previous, counselor_notes: value }))} />
             )}
 
-            <button type="button" onClick={generate} disabled={working}
+            <button type="button" onClick={generate} disabled={working || loading}
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-teal-700 px-4 py-3 text-sm font-black text-white shadow-lg shadow-teal-900/10 transition hover:bg-teal-800 disabled:cursor-wait disabled:opacity-60">
               {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquareText className="h-4 w-4" />}
               Danışman taslağı oluştur
@@ -251,7 +251,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
               <div className="border-b border-slate-100 p-3 lg:border-b-0 lg:border-r">
                 <div className="space-y-2">
                   {reports.map(report => (
-                    <button key={report.id} type="button" onClick={() => setSelectedId(report.id)}
+                    <button key={report.id} type="button" onClick={() => setSelectedId(report.id)} disabled={working}
                       className={`w-full rounded-xl border p-3 text-left transition ${selected.id === report.id ? 'border-teal-300 bg-teal-50' : 'border-slate-100 hover:bg-slate-50'}`}>
                       <p className="text-[11px] font-black text-slate-800">{REPORT_LABELS[report.reportType]}</p>
                       <p className="mt-1 text-[10px] text-slate-400">{new Date(report.createdAt).toLocaleString('tr-TR')}</p>
@@ -267,7 +267,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
                   <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-[10px] font-bold text-slate-500">OpenAI · model sistemde</span>
                 </div>
 
-                <EditableContent content={draft} disabled={selected.status !== 'draft'} onChange={setDraft} />
+                <EditableContent content={draft} disabled={working || selected.status !== 'draft'} onChange={setDraft} />
 
                 <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
                   {selected.status === 'draft' && (
@@ -301,17 +301,17 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
   );
 }
 
-function EditableContent({ content, disabled, onChange }: { content: AIAdvisorContent; disabled: boolean; onChange: (content: AIAdvisorContent) => void }) {
+function EditableContent({ content, disabled, onChange }: { content: AIAdvisorDraft; disabled: boolean; onChange: (content: AIAdvisorDraft) => void }) {
   const updateList = (field: 'observations' | 'questions' | 'actions', value: string) => {
-    onChange({ ...content, [field]: value.split('\n').map(item => item.trim()).filter(Boolean).slice(0, 4) });
+    onChange({ ...content, [field]: value });
   };
   return (
     <div className="space-y-4">
       <Input label="Başlık" value={content.title} disabled={disabled} maxLength={120} onChange={value => onChange({ ...content, title: value })} />
       <TextArea label="Kısa değerlendirme" value={content.summary} disabled={disabled} maxLength={600} onChange={value => onChange({ ...content, summary: value })} />
-      <TextArea label="Gözlemler · her satır bir madde" value={content.observations.join('\n')} disabled={disabled} maxLength={900} onChange={value => updateList('observations', value)} />
-      <TextArea label="Görüşmede sorulacaklar · her satır bir madde" value={content.questions.join('\n')} disabled={disabled} maxLength={900} onChange={value => updateList('questions', value)} />
-      <TextArea label="Takip adımları · her satır bir madde" value={content.actions.join('\n')} disabled={disabled} maxLength={900} onChange={value => updateList('actions', value)} />
+      <TextArea label="Gözlemler · her satır bir madde, en fazla 4" value={content.observations} disabled={disabled} maxLength={900} onChange={value => updateList('observations', value)} />
+      <TextArea label="Görüşmede sorulacaklar · her satır bir madde, en fazla 4" value={content.questions} disabled={disabled} maxLength={900} onChange={value => updateList('questions', value)} />
+      <TextArea label="Takip adımları · her satır bir madde, en fazla 4" value={content.actions} disabled={disabled} maxLength={900} onChange={value => updateList('actions', value)} />
       <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800"><ClipboardCheck className="mr-2 inline h-4 w-4" />{content.warning}</div>
     </div>
   );
@@ -331,10 +331,6 @@ function ActionButton({ icon: Icon, label, onClick, disabled, primary }: { icon:
 
 function StatusPill({ icon: Icon, label }: { icon: typeof ShieldCheck; label: string }) {
   return <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-300"><Icon className="h-4 w-4 text-teal-300" />{label}</div>;
-}
-
-function cloneContent(content: AIAdvisorContent): AIAdvisorContent {
-  return { ...content, observations: [...content.observations], questions: [...content.questions], actions: [...content.actions] };
 }
 
 function statusLabel(status: AIAdvisorReport['status']) {
