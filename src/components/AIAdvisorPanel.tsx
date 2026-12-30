@@ -4,6 +4,7 @@ import {
   LockKeyhole, MessageSquareText, RefreshCw, Send, ShieldCheck, Sparkles, Unlink,
 } from 'lucide-react';
 import type { Student, StudentProfileNote } from '../types';
+import AIAdvisorFollowUp from './AIAdvisorFollowUp';
 import { useLocalTurkishTranscription } from '../hooks/useLocalTurkishTranscription';
 import { appendMeetingNote, getMeetingNoteSources, MEETING_NOTE_LIMIT } from '../lib/aiAdvisorMeetingNotes';
 import { type AIAdvisorDraft, toDraftForm, toAdvisorContent, contextForReport } from '../lib/aiAdvisorDraft';
@@ -22,7 +23,7 @@ const REPORT_LABELS: Record<AIAdvisorReportType, string> = {
 
 const emptyContext: AIAdvisorContext = {};
 
-export default function AIAdvisorPanel({ student, profileNotes = [], profileNotesLoading = false }: { student: Student; profileNotes?: StudentProfileNote[]; profileNotesLoading?: boolean }) {
+export default function AIAdvisorPanel({ student, profileNotes = [], profileNotesLoading = false, onFollowUpSaved }: { student: Student; profileNotes?: StudentProfileNote[]; profileNotesLoading?: boolean; onFollowUpSaved: (note: StudentProfileNote) => void }) {
   const language = student.analysis?.language;
   const firstExamScore = language?.examScore || '';
   const firstExamType = language?.examType || language?.targetExam || '';
@@ -348,6 +349,7 @@ export default function AIAdvisorPanel({ student, profileNotes = [], profileNote
                 </div>
 
                 <EditableContent content={draft} disabled={working || selected.status !== 'draft'} onChange={setDraft} />
+                {selected.status === 'approved' && <AIAdvisorFollowUp key={selected.id} report={selected} studentId={student.id} notes={profileNotes} loading={profileNotesLoading} disabled={working} onNoteSaved={onFollowUpSaved} />}
 
                 <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
                   {selected.status === 'draft' && (

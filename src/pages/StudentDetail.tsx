@@ -4453,7 +4453,7 @@ const StudentDetail: React.FC<StudentDetailProps> = ({
       {/* Content Area */}
       <div id="student-printable-area" className="flex flex-1 flex-col overflow-y-auto pr-2 pb-10 student-content-area">
         {activeTab === 'ai-advisor' && canUseAIAdvisor && (
-          <AIAdvisorPanel key={student.id} student={student} profileNotes={profileNotes} profileNotesLoading={isLoadingProfileNotes} />
+          <AIAdvisorPanel key={student.id} student={student} profileNotes={profileNotes} profileNotesLoading={isLoadingProfileNotes} onFollowUpSaved={note => { if (currentStudentIdRef.current === note.studentId) { setProfileNotes(previous => [note, ...previous.filter(item => item.id !== note.id)]); setShowProfileNotes(true); } }} />
         )}
         {activeTab === 'profile' && (
           <div className="flex flex-col gap-4 animate-fade-in print:block print:space-y-6">
