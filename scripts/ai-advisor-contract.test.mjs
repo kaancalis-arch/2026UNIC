@@ -154,13 +154,15 @@ test('OpenAI provider sends strict structured output without storage and validat
   let responseContent=content;
   const mockFetch=async (url,options)=>{
     request={url,body:JSON.parse(options.body)};
-    return new Response(JSON.stringify({output:[{content:[{type:'output_text',text:JSON.stringify(responseContent)}]}]}),{status:200});
+    return new Response(JSON.stringify({model:'gpt-test-model', usage:{input_tokens:321,input_tokens_details:{cached_tokens:100},output_tokens:123,output_tokens_details:{reasoning_tokens:12},total_tokens:444},output:[{content:[{type:'output_text',text:JSON.stringify(responseContent)}]}]}),{status:200,headers:{'x-request-id':'req_mock_usage'}});
   };
   let apiKey='synthetic-key';
   const deno={env:{get:key=>({OPENAI_API_KEY:apiKey,OPENAI_MODEL:'gpt-test-model'})[key]}};
   new Function('exports','module','require','Deno','fetch',js)(mockModule.exports,mockModule,id=>{assert.equal(id,'../../_shared/safeErrors.ts');return safeModule.exports},deno,mockFetch);
   const provider=mockModule.exports.createOpenAIProvider();
-  const result=await provider.generateReport({systemInstructions:'Test',dataBlock:{synthetic:'only'}});
+  let usage;
+  const result=await provider.generateReport({systemInstructions:'Test',dataBlock:{synthetic:'only'},onUsage:value=>{usage=value;}});
+  assert.deepEqual(usage,{model:'gpt-test-model',input_tokens:321,cached_input_tokens:100,output_tokens:123,reasoning_tokens:12,total_tokens:444,request_id:'req_mock_usage'});
   assert.equal(request.url,'https://api.openai.com/v1/responses');
   assert.equal(request.body.store,false);assert.equal(request.body.text.format.strict,true);assert.equal(request.body.model,'gpt-test-model');
   assert.equal(result.summary,content.summary);assert.notEqual(result.warning,content.warning);

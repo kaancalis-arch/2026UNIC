@@ -1,5 +1,5 @@
 import { SafeError } from '../../_shared/safeErrors.ts';
-import type { AdvisorProvider, AdvisorReportContent, GenerateAdvisorReportInput } from './types.ts';
+import type { AdvisorProvider, AdvisorReportContent, AdvisorUsage, GenerateAdvisorReportInput } from './types.ts';
 
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
 const DEFAULT_MODEL = 'gpt-5.6-luna';
@@ -94,6 +94,11 @@ async function generateReport(
     throw new SafeError('AI_RESPONSE_INVALID', 'AI yanıtı doğrulanamadı.', 502);
   }
 
+  const usage = parseUsage(body, model, response.headers.get('x-request-id'));
+  if (usage) {
+    console.info('UNIC_AI_USAGE', JSON.stringify(usage));
+    input.onUsage?.(usage);
+  }
   const outputText = extractOutputText(body);
   let parsed: unknown;
   try {
@@ -105,6 +110,18 @@ async function generateReport(
   const sanitized = sanitizeContent(parsed);
   if (!sanitized) throw new SafeError('AI_RESPONSE_INVALID', 'AI yanıtı doğrulanamadı.', 502);
   return sanitized;
+}
+
+function parseUsage(body: unknown, configuredModel: string, requestId: string | null): AdvisorUsage | null {
+  if (!isRecord(body) || !isRecord(body.usage)) return null;
+  const usage = body.usage;
+  const count = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const input = count(usage.input_tokens);
+  const output = count(usage.output_tokens);
+  if (input === null || output === null) return null;
+  const inputDetails = isRecord(usage.input_tokens_details) ? usage.input_tokens_details : {};
+  const outputDetails = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : {};
+  return { model: typeof body.model === 'string' ? body.model : configuredModel, input_tokens: input, cached_input_tokens: count(inputDetails.cached_tokens), output_tokens: output, reasoning_tokens: count(outputDetails.reasoning_tokens), total_tokens: count(usage.total_tokens), request_id: requestId };
 }
 
 function extractOutputText(value: unknown): string {

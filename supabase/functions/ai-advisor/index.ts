@@ -6,7 +6,7 @@ import { isUuid } from '../_shared/userHierarchy.ts';
 import { getAdvisorProvider } from './provider.ts';
 import { buildSystemInstructions, type AdvisorReportType } from './prompts.ts';
 import { sanitizeContent } from './providers/openai.ts';
-import type { AdvisorReportContent } from './providers/types.ts';
+import type { AdvisorReportContent, AdvisorUsage } from './providers/types.ts';
 
 const MAX_BODY_BYTES = 20 * 1024;
 const PROMPT_VERSION = 'unic-ai-advisor-v2';
@@ -159,7 +159,9 @@ async function testProvider(admin: AdminClient, actor: AuthenticatedActor) {
   if (!limit || limit.allowed !== true) {
     throw new SafeError('RATE_LIMITED', 'AI istek limiti aşıldı. Lütfen daha sonra tekrar deneyin.', 429);
   }
+  let usage: AdvisorUsage | undefined;
   const sample = await provider.generateReport({
+    onUsage: value => { usage = value; },
     systemInstructions: buildSystemInstructions('post_meeting_report'),
     dataBlock: {
       report_type: 'post_meeting_report',
@@ -171,7 +173,7 @@ async function testProvider(admin: AdminClient, actor: AuthenticatedActor) {
   });
   const { error: completionError } = await admin.rpc('complete_ai_request', { p_request_id: requestId });
   if (completionError) console.error('AI test tamamlama kaydı başarısız:', completionError);
-  return { provider_test: { provider: provider.name, model: provider.model, sample } };
+  return { provider_test: { provider: provider.name, model: provider.model, sample, usage: usage ?? null } };
 }
 
 async function listReports(admin: AdminClient, actor: AuthenticatedActor, body: Record<string, unknown>) {
@@ -229,7 +231,9 @@ async function generateReport(
   }
 
   const provider = getAdvisorProvider();
+  let usage: AdvisorUsage | undefined;
   const generatedContent = await provider.generateReport({
+    onUsage: value => { usage = value; },
     systemInstructions: buildSystemInstructions(reportType),
     dataBlock: {
       report_type: reportType,
@@ -265,7 +269,7 @@ async function generateReport(
       actor_user_id: actor.id,
       event_type: 'report_generated',
       ...requestAuditFields(req),
-      metadata: { report_type: reportType, provider: provider.name, model: provider.model, request_id: requestId },
+      metadata: { report_type: reportType, provider: provider.name, model: provider.model, request_id: requestId, usage: usage ?? null },
     });
   } catch (error) {
     const { error: rollbackError } = await admin.from('ai_advisor_reports').delete().eq('id', report.id);
