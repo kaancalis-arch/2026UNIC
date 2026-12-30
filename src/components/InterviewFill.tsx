@@ -153,7 +153,7 @@ const InterviewFill: React.FC<InterviewFillProps> = ({
   }, [answers, editForm.interviewNotes, questions, saveTranscript]);
 
   const voice = useLocalTurkishTranscription(handleTranscription);
-  const hasPending = useMemo(() => Object.values(editForm.interviewNotes || {}).some(note => questions.some(item => item.id === note.questionId) && !note.transferred && !!note.answer.trim()) || voice.status === 'recording' || voice.status === 'transcribing', [editForm.interviewNotes, questions, voice.status]);
+  const hasPending = useMemo(() => Object.values(editForm.interviewNotes || {}).some(note => questions.some(item => item.id === note.questionId) && !note.transferred && !!note.answer.trim()) || voice.status === 'requesting' || voice.status === 'recording' || voice.status === 'transcribing', [editForm.interviewNotes, questions, voice.status]);
   useEffect(() => onPendingChange(hasPending), [hasPending, onPendingChange]);
 
   if (!question) return null;
@@ -195,7 +195,7 @@ const InterviewFill: React.FC<InterviewFillProps> = ({
         </div>
         {voice.status === 'loading' ? (
           <span className="inline-flex items-center gap-2 text-xs font-bold text-indigo-700"><Loader2 className="h-4 w-4 animate-spin" /> Ses modeli hazırlanıyor · %{Math.round(voice.progress)}</span>
-        ) : voice.status === 'ready' || voice.status === 'recording' || voice.status === 'transcribing' ? (
+        ) : voice.status === 'ready' || voice.status === 'requesting' || voice.status === 'recording' || voice.status === 'transcribing' ? (
           <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700"><CheckCircle className="h-4 w-4" /> Ses modeli hazır</span>
         ) : (
           <button type="button" onClick={voice.loadModel} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-bold text-indigo-700"><Download className="h-4 w-4" /> Ses modelini hazırla</button>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-type ModelStatus = 'idle' | 'loading' | 'ready' | 'recording' | 'transcribing' | 'error';
+type ModelStatus = 'idle' | 'loading' | 'ready' | 'requesting' | 'recording' | 'transcribing' | 'error';
 
 const MAX_RECORDING_SECONDS = 25;
 
@@ -30,6 +30,10 @@ const decodeTo16KhzMono = async (blob: Blob): Promise<Float32Array> => {
 };
 
 export const useLocalTurkishTranscription = (onText: (target: string, text: string) => void) => {
+  const mountedRef = useRef(false);
+  const busyRef = useRef(false);
+  const onTextRef = useRef(onText);
+  useEffect(() => { onTextRef.current = onText; }, [onText]);
   const workerRef = useRef<Worker | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -51,13 +55,14 @@ export const useLocalTurkishTranscription = (onText: (target: string, text: stri
     recorderRef.current = null;
     if (timerRef.current !== null) window.clearInterval(timerRef.current);
     timerRef.current = null;
-    setActiveTarget('');
+    if (mountedRef.current) setActiveTarget('');
   }, []);
 
   const ensureWorker = useCallback(() => {
     if (workerRef.current) return workerRef.current;
     const worker = new Worker(new URL('../workers/turkishTranscription.worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = async event => {
+      if (!mountedRef.current || workerRef.current !== worker) return;
       const message = event.data;
       if (message.type === 'progress') {
         if (typeof message.progress === 'number') setProgress(Math.max(0, Math.min(100, message.progress)));
@@ -66,22 +71,29 @@ export const useLocalTurkishTranscription = (onText: (target: string, text: stri
         setStatus(message.status);
         if (message.status === 'ready') setProgress(100);
       } else if (message.type === 'result' && message.requestId === requestRef.current) {
+        busyRef.current = false;
         setStatus('ready');
-        onText(targetRef.current, message.text || '');
+        onTextRef.current(targetRef.current, message.text || '');
       } else if (message.type === 'error') {
+        busyRef.current = false;
         setStatus('error');
         setError(`Yerel ses tanıma tamamlanamadı: ${message.message}`);
       }
     };
     worker.onerror = () => {
+      if (!mountedRef.current || workerRef.current !== worker) return;
+      busyRef.current = false;
+      worker.terminate();
+      workerRef.current = null;
       setStatus('error');
       setError('Yerel ses modeli başlatılamadı. Elle giriş yapmaya devam edebilirsiniz.');
     };
     workerRef.current = worker;
     return worker;
-  }, [onText]);
+  }, []);
 
   const loadModel = useCallback(() => {
+    if (busyRef.current) return;
     setError('');
     setStatus('loading');
     ensureWorker().postMessage({ type: 'load' });
@@ -93,13 +105,17 @@ export const useLocalTurkishTranscription = (onText: (target: string, text: stri
   }, []);
 
   const startRecording = useCallback(async (target: string) => {
+    if (busyRef.current || !mountedRef.current) return;
     setError('');
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setError('Bu tarayıcı mikrofon kaydını desteklemiyor. Elle giriş yapabilirsiniz.');
       return;
     }
+    busyRef.current = true;
+    setStatus('requesting');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
+      if (!mountedRef.current) { stream.getTracks().forEach(track => track.stop()); busyRef.current = false; return; }
       streamRef.current = stream;
       chunksRef.current = [];
       targetRef.current = target;
@@ -107,19 +123,30 @@ export const useLocalTurkishTranscription = (onText: (target: string, text: stri
       recorderRef.current = recorder;
       recorder.ondataavailable = event => { if (event.data.size) chunksRef.current.push(event.data); };
       recorder.onerror = () => {
+        recorder.onstop = null;
+        recorder.ondataavailable = null;
         releaseMicrophone();
+        chunksRef.current = [];
+        busyRef.current = false;
+        if (!mountedRef.current) return;
         setStatus('error');
         setError('Mikrofon kaydı sırasında hata oluştu. Elle giriş yapabilirsiniz.');
       };
       recorder.onstop = async () => {
         releaseMicrophone();
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType });
+        chunksRef.current = [];
+        if (!mountedRef.current) { busyRef.current = false; return; }
+        setStatus('transcribing');
         try {
-          const audio = await decodeTo16KhzMono(new Blob(chunksRef.current, { type: recorder.mimeType }));
+          const audio = await decodeTo16KhzMono(blob);
+          if (!mountedRef.current) { busyRef.current = false; return; }
           requestRef.current = crypto.randomUUID();
-          setStatus('transcribing');
           const worker = ensureWorker();
           worker.postMessage({ type: 'transcribe', requestId: requestRef.current, audio }, [audio.buffer]);
         } catch {
+          busyRef.current = false;
+          if (!mountedRef.current) return;
           setStatus('error');
           setError('Ses kaydı çözümlenemedi. Elle giriş yapabilirsiniz.');
         }
@@ -136,18 +163,29 @@ export const useLocalTurkishTranscription = (onText: (target: string, text: stri
       }, 250);
     } catch {
       releaseMicrophone();
+      busyRef.current = false;
+      if (!mountedRef.current) return;
       setStatus('error');
       setError('Mikrofon izni verilmedi. Elle giriş yapmaya devam edebilirsiniz.');
     }
   }, [ensureWorker, releaseMicrophone, stopRecording]);
 
-  useEffect(() => () => {
-    if (recorderRef.current?.state === 'recording') {
-      recorderRef.current.onstop = null;
-      recorderRef.current.stop();
-    }
-    releaseMicrophone();
-    workerRef.current?.terminate();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+      requestRef.current = '';
+      if (recorderRef.current?.state === 'recording') {
+        recorderRef.current.onstop = null;
+        recorderRef.current.ondataavailable = null;
+        recorderRef.current.stop();
+      }
+      chunksRef.current = [];
+      releaseMicrophone();
+      workerRef.current?.terminate();
+      workerRef.current = null;
+    };
   }, [releaseMicrophone]);
 
   return { status, progress, progressFile, remaining, activeTarget, error, loadModel, startRecording, stopRecording };

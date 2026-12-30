@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive, Bot, CheckCircle2, ClipboardCheck, Copy, FilePenLine, Loader2,
   LockKeyhole, MessageSquareText, RefreshCw, Send, ShieldCheck, Sparkles, Unlink,
 } from 'lucide-react';
-import type { Student } from '../types';
+import type { Student, StudentProfileNote } from '../types';
+import { useLocalTurkishTranscription } from '../hooks/useLocalTurkishTranscription';
+import { appendMeetingNote, getMeetingNoteSources, MEETING_NOTE_LIMIT } from '../lib/aiAdvisorMeetingNotes';
 import { type AIAdvisorDraft, toDraftForm, toAdvisorContent, contextForReport } from '../lib/aiAdvisorDraft';
 import {
   aiAdvisorService,
@@ -20,7 +22,7 @@ const REPORT_LABELS: Record<AIAdvisorReportType, string> = {
 
 const emptyContext: AIAdvisorContext = {};
 
-export default function AIAdvisorPanel({ student }: { student: Student }) {
+export default function AIAdvisorPanel({ student, profileNotes = [], profileNotesLoading = false }: { student: Student; profileNotes?: StudentProfileNote[]; profileNotesLoading?: boolean }) {
   const language = student.analysis?.language;
   const firstExamScore = language?.examScore || '';
   const firstExamType = language?.examType || language?.targetExam || '';
@@ -37,6 +39,32 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [speechText, setSpeechText] = useState('');
+  const [voiceConsent, setVoiceConsent] = useState(false);
+  const [notesReviewed, setNotesReviewed] = useState(false);
+  const [showSources, setShowSources] = useState(false);
+  const [noteNotice, setNoteNotice] = useState('');
+  const captureText = useCallback((_target: string, text: string) => {
+    setSpeechText(text.trim());
+    setNoteNotice(text.trim() ? '' : 'Ses algılanamadı. Tekrar deneyebilir veya elle yazabilirsiniz.');
+  }, []);
+  const voice = useLocalTurkishTranscription(captureText);
+  const recordingBusy = ['requesting','recording','transcribing'].includes(voice.status);
+  const sources = useMemo(() => getMeetingNoteSources(student.id, student.analysis, profileNotes), [student.id, student.analysis, profileNotes]);
+  const changeNotes = (value: string) => {
+    setContext(previous => ({ ...previous, counselor_notes: value }));
+    setNotesReviewed(false);
+    setNoteNotice('');
+  };
+  const appendNotes = (text: string) => {
+    const result = appendMeetingNote(context.counselor_notes || '', text);
+    if (result.ok === false) {
+      setNoteNotice(result.reason === 'limit' ? '3.000 karakter sınırı aşılıyor. Metni kısaltıp tekrar deneyin; mevcut not korunuyor.' : result.reason === 'duplicate' ? 'Bu not zaten ekli.' : 'Eklemek için metin girin.');
+      return false;
+    }
+    changeNotes(result.text);
+    return true;
+  };
   const [createdShare, setCreatedShare] = useState<{ reportId: string; url: string } | null>(null);
 
   const selected = useMemo(
@@ -93,7 +121,11 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
     if (reportType === 'post_meeting_report' && !context.counselor_notes?.trim()) {
       throw new Error('Görüşme sonrası rapor için danışman notu zorunludur.');
     }
+    if (reportType === 'post_meeting_report' && (recordingBusy || speechText.trim() || !notesReviewed)) {
+      throw new Error('Önce bekleyen ses metnini ve gönderilecek notları kontrol edin.');
+    }
     const report = await aiAdvisorService.generateReport(student.id, reportType, contextForReport(reportType, context));
+    if (reportType === 'post_meeting_report') setNotesReviewed(false);
     replaceReport(report);
     setNotice('AI taslağı oluşturuldu. Onaylamadan önce mutlaka gözden geçirin.');
   });
@@ -195,7 +227,7 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
 
           <div className="grid grid-cols-3 gap-2">
             {(Object.keys(REPORT_LABELS) as AIAdvisorReportType[]).map(type => (
-              <button key={type} type="button" onClick={() => setReportType(type)}
+              <button key={type} type="button" onClick={() => setReportType(type)} disabled={working || recordingBusy}
                 className={`rounded-xl border px-2 py-3 text-[11px] font-black transition ${reportType === type ? 'border-teal-600 bg-teal-50 text-teal-800 ring-1 ring-teal-100' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}>
                 {REPORT_LABELS[type]}
               </button>
@@ -223,12 +255,60 @@ export default function AIAdvisorPanel({ student }: { student: Student }) {
             )}
 
             {reportType === 'post_meeting_report' && (
-              <TextArea label="Yapılandırılmış danışman notu *" value={context.counselor_notes || ''} maxLength={3000}
-                placeholder="Görüşmede konuşulan kararlar, açık sorular ve takip adımları..."
-                onChange={value => setContext(previous => ({ ...previous, counselor_notes: value }))} />
+              <div className="space-y-3">
+                <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs text-teal-900">
+                  <p className="font-black">Sesli görüşme notu (cihazda)</p>
+                  <p>25 saniyelik parçalar halinde konuşun. Ses yalnızca cihazınızda yazıya çevrilir; ham kayıt saklanmaz. İlk kullanımda model indirilir, OpenAI ses ücreti yoktur.</p>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" checked={voiceConsent} disabled={working || recordingBusy} onChange={event => setVoiceConsent(event.target.checked)} />
+                    Katılımcıları bilgilendirdim ve kayıt için onay aldım.
+                  </label>
+                  {voice.status === 'idle' || voice.status === 'error' ? (
+                    <button type="button" disabled={!voiceConsent || working || !!speechText.trim()} onClick={voice.loadModel} className="rounded-lg border border-teal-300 bg-white px-3 py-2 font-bold disabled:opacity-50">Ses modelini hazırla</button>
+                  ) : voice.status === 'loading' ? (
+                    <p>Ses modeli hazırlanıyor: %{Math.round(voice.progress)}</p>
+                  ) : voice.status === 'requesting' ? <p>Mikrofon izni bekleniyor...</p> : voice.status === 'recording' ? (
+                    <button type="button" onClick={voice.stopRecording} className="rounded-lg bg-red-700 px-3 py-2 font-bold text-white">Kaydı bitir ({voice.remaining} sn)</button>
+                  ) : voice.status === 'transcribing' ? <p>Ses yazıya çevriliyor...</p> : (
+                    <button type="button" disabled={!voiceConsent || working || !!speechText.trim()} onClick={() => void voice.startRecording('advisor-meeting')} className="rounded-lg bg-teal-700 px-3 py-2 font-bold text-white disabled:opacity-50">Sesli not kaydet</button>
+                  )}
+                  {voice.error && <p role="alert" className="text-rose-700">{voice.error}</p>}
+                  {!!speechText && (
+                    <div className="space-y-2">
+                      <TextArea label="Ses metni önizleme" value={speechText} disabled={working} maxLength={MEETING_NOTE_LIMIT} onChange={setSpeechText} />
+                      <div className="flex gap-2">
+                        <button type="button" disabled={working} onClick={() => { if (appendNotes(speechText)) setSpeechText(''); }} className="rounded-lg bg-teal-700 px-3 py-2 font-bold text-white">Notlara ekle</button>
+                        <button type="button" disabled={working} onClick={() => setSpeechText('')} className="rounded-lg border border-teal-300 bg-white px-3 py-2">Vazgeç</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3 text-xs">
+                  <button type="button" disabled={working || recordingBusy} onClick={() => setShowSources(value => !value)} className="font-black text-teal-800">Kayıtlı görüşme ve bilgi notlarını seç ({sources.length})</button>
+                  {showSources && <div className="mt-2 space-y-2">
+                    <p className="text-slate-500">Yalnızca seçtiğiniz notlar metne eklenir. Kişisel bilgileri gözden geçirin. Hatırlatmalar, özel notlar ve iletişim cevapları listelenmez.</p>
+                    {profileNotesLoading && <p>Bilgi notları yükleniyor...</p>}
+                    {!sources.length && !profileNotesLoading && <p>Uygun kayıtlı not bulunamadı.</p>}
+                    {sources.map(source => <div key={source.id} className="rounded-lg border border-slate-200 p-2">
+                      <p className="font-bold">{source.label}</p>
+                      <p className="mt-1 whitespace-pre-wrap break-words text-slate-600">{source.text}</p>
+                      <button type="button" disabled={working || recordingBusy} onClick={() => appendNotes(source.text)} className="mt-2 rounded border border-teal-300 px-2 py-1 font-bold text-teal-800">Notlara ekle</button>
+                    </div>)}
+                  </div>}
+                </div>
+                <TextArea label="Yapılandırılmış danışman notu *" value={context.counselor_notes || ''} maxLength={MEETING_NOTE_LIMIT} disabled={working || recordingBusy}
+                  placeholder="Görüşmede konuşulan kararlar, açık sorular ve takip adımları..."
+                  onChange={changeNotes} />
+                <p className="text-right text-[11px] text-slate-500">{(context.counselor_notes || '').length} / {MEETING_NOTE_LIMIT} karakter</p>
+                {noteNotice && <p role="status" className="text-xs font-semibold text-amber-800">{noteNotice}</p>}
+                <label className="flex items-start gap-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
+                  <input type="checkbox" disabled={working || recordingBusy || !!speechText.trim() || !context.counselor_notes?.trim()} checked={notesReviewed} onChange={event => setNotesReviewed(event.target.checked)} />
+                  Gönderilecek metni kontrol ettim; kişisel veya özel bilgiler içermiyor. Rapor oluşturmanın OpenAI API tokenı kullanacağını biliyorum.
+                </label>
+              </div>
             )}
 
-            <button type="button" onClick={generate} disabled={working || loading}
+            <button type="button" onClick={generate} disabled={working || loading || (reportType === 'post_meeting_report' && (recordingBusy || !!speechText.trim() || !notesReviewed))}
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-teal-700 px-4 py-3 text-sm font-black text-white shadow-lg shadow-teal-900/10 transition hover:bg-teal-800 disabled:cursor-wait disabled:opacity-60">
               {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquareText className="h-4 w-4" />}
               Danışman taslağı oluştur
