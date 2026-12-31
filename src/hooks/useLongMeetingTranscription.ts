@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MAX_MEETING_SECONDS, renderTranscript, resampleMeetingChunk } from '../lib/meetingSession';
+import { audioSampleWav, signalRms } from '../lib/speechQuality';
 
 type Status = 'idle'|'loading'|'ready'|'requesting'|'recording'|'stopping'|'transcribing'|'done'|'error';
 export function useLongMeetingTranscription() {
@@ -10,6 +11,10 @@ export function useLongMeetingTranscription() {
   const [total,setTotal]=useState(0);
   const [transcript,setTranscript]=useState('');
   const [error,setError]=useState('');
+  const [level,setLevel]=useState(0);
+  const [sampleUrl,setSampleUrl]=useState('');
+  const sampleRef=useRef('');
+  const modelRef=useRef<'base'|'small'>('base');
   const alive=useRef(false);
   const state=useRef<Status>('idle');
   const worker=useRef<Worker|null>(null);
@@ -74,15 +79,15 @@ export function useLongMeetingTranscription() {
     };
     return w;
   };
-  const prepare=()=>{
+  const prepare=(model:'base'|'small'='base')=>{
     if(state.current!=='idle')return;
-    setError('');change('loading');getWorker().postMessage({type:'load'});
+    modelRef.current=model;setError('');change('loading');getWorker().postMessage({type:'load',model});
 
   };
   const retry=()=>{
     if(state.current!=='error')return;
     setError('');worker.current?.terminate();worker.current=null;
-    change('loading');getWorker().postMessage({type:'load'});
+    change('loading');getWorker().postMessage({type:'load',model:modelRef.current});
   };
   const finish=()=>{
     if(state.current!=='recording')return;
@@ -92,10 +97,10 @@ export function useLongMeetingTranscription() {
   };
   const start=async()=>{
     if(state.current!=='ready'||!alive.current)return;
-    setError('');change('requesting');chunks.current=[];parts.current=[];setSeconds(0);setProcessed(0);setTotal(0);setTranscript('');
+    setError('');setLevel(0);if(sampleRef.current)URL.revokeObjectURL(sampleRef.current);sampleRef.current='';setSampleUrl('');change('requesting');chunks.current=[];parts.current=[];setSeconds(0);setProcessed(0);setTotal(0);setTranscript('');
     let acquired:MediaStream|null=null;
     try{
-      acquired=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true}});
+      acquired=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
       if(!alive.current){acquired.getTracks().forEach(t=>t.stop());return;}
       stream.current=acquired;
       let ctx:AudioContext;
@@ -111,7 +116,9 @@ export function useLongMeetingTranscription() {
       node.port.onmessage=e=>{
         if(!alive.current||processor.current!==node)return;
         if(e.data.type==='chunk'){
-          chunks.current.push(resampleMeetingChunk(e.data.audio,e.data.sampleRate));
+          const chunk=resampleMeetingChunk(e.data.audio,e.data.sampleRate);
+          chunks.current.push(chunk);
+          if(!sampleRef.current){sampleRef.current=URL.createObjectURL(audioSampleWav(chunk));setSampleUrl(sampleRef.current);}
           setTotal(chunks.current.length);
         }else if(e.data.type==='finished'){
           stopMedia();
@@ -124,12 +131,14 @@ export function useLongMeetingTranscription() {
         fail('Kayıt kesildi. Tamamlanmış ses parçaları yeniden çözümlenebilir; son kısım eksik olabilir.');
       };
       const source=ctx.createMediaStreamSource(acquired);
+      const analyser=ctx.createAnalyser();analyser.fftSize=2048;source.connect(analyser);
+      const meterSamples=new Float32Array(analyser.fftSize);
       source.connect(node);node.connect(ctx.destination); // worklet emits only silence.
       startTime.current=Date.now();
       change('recording');
       timer.current=window.setInterval(()=>{
         const elapsed=Math.min(MAX_MEETING_SECONDS,Math.floor((Date.now()-startTime.current)/1000));
-        setSeconds(elapsed);
+        setSeconds(elapsed);analyser.getFloatTimeDomainData(meterSamples);setLevel(signalRms(meterSamples));
         if(elapsed>=MAX_MEETING_SECONDS)finish();
       },250);
       acquired.getAudioTracks().forEach(t=>t.addEventListener('ended',()=>{if(state.current==='recording')finish();},{once:true}));
@@ -140,12 +149,12 @@ export function useLongMeetingTranscription() {
   };
   const reset=()=>{
     if(['loading','requesting','recording','stopping','transcribing'].includes(state.current))return;
-    pending.current=null;chunks.current=[];parts.current=[];setTranscript('');setError('');setProcessed(0);setTotal(0);setSeconds(0);
+    pending.current=null;chunks.current=[];parts.current=[];if(sampleRef.current)URL.revokeObjectURL(sampleRef.current);sampleRef.current='';setSampleUrl('');setLevel(0);setTranscript('');setError('');setProcessed(0);setTotal(0);setSeconds(0);
     worker.current?.terminate();worker.current=null;setProgress(0);change('idle');
   };
   useEffect(()=>{
     alive.current=true;
-    return ()=>{alive.current=false; stopMedia();pending.current=null;worker.current?.terminate();worker.current=null;chunks.current=[];parts.current=[];};
+    return ()=>{alive.current=false; if(sampleRef.current)URL.revokeObjectURL(sampleRef.current);sampleRef.current='';stopMedia();pending.current=null;worker.current?.terminate();worker.current=null;chunks.current=[];parts.current=[];};
   },[]);
   const busy=['loading','requesting','recording','stopping','transcribing'].includes(status);
   useEffect(()=>{
@@ -154,6 +163,6 @@ export function useLongMeetingTranscription() {
     window.addEventListener('beforeunload',prevent);
     return ()=>window.removeEventListener('beforeunload',prevent);
   },[busy,transcript]);
-  return {status,progress,seconds,processed,total,transcript,error,busy,prepare,start,finish,retry,reset};
+  return {status,progress,seconds,processed,total,transcript,error,busy,prepare,start,finish,retry,reset,level,sampleUrl};
 }
 

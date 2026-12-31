@@ -1,8 +1,13 @@
 /// <reference lib="webworker" />
 import { env, pipeline } from '@huggingface/transformers';
 
-const MODEL_ID = 'onnx-community/whisper-tiny';
-const MODEL_REVISION = 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7';
+import { prepareSpeech, reliableSpeechText } from '../lib/speechQuality';
+const MODELS = {
+  tiny: { id:'onnx-community/whisper-tiny', revision:'ff4177021cc41f7db950912b73ea4fdf7d01d8e7' },
+  base: { id:'onnx-community/whisper-base', revision:'27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c' },
+  small: { id:'onnx-community/whisper-small', revision:'36050c46d777d46dc4b5f43f6d90574fc38f8732' },
+};
+let model: keyof typeof MODELS = 'tiny';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -17,8 +22,8 @@ const post = (message: Record<string, unknown>) => self.postMessage(message);
 const loadModel = () => {
   if (!transcriberPromise) {
     post({ type: 'status', status: 'loading' });
-    transcriberPromise = pipeline('automatic-speech-recognition', MODEL_ID, {
-      revision: MODEL_REVISION,
+    transcriberPromise = pipeline('automatic-speech-recognition', MODELS[model].id, {
+      revision: MODELS[model].revision,
       dtype: 'q8',
       progress_callback: (progress: any) => {
         post({
@@ -42,19 +47,25 @@ const loadModel = () => {
 self.addEventListener('message', async event => {
   try {
     if (event.data?.type === 'load') {
+      if (!transcriberPromise) model = event.data.model === 'small' ? 'small' : event.data.model === 'base' ? 'base' : 'tiny';
       await loadModel();
       return;
     }
     if (event.data?.type !== 'transcribe') return;
+    const audio = prepareSpeech(event.data.audio);
+    if (!audio) { post({ type: 'result', requestId: event.data.requestId, text: '' }); return; }
     const transcriber = await loadModel();
     post({ type: 'status', status: 'transcribing', requestId: event.data.requestId });
-    const result = await transcriber(event.data.audio, {
+    const result = await transcriber(audio, {
       language: 'turkish',
       task: 'transcribe',
-      chunk_length_s: 25,
+      chunk_length_s: 0,
+      max_new_tokens: Math.max(24, Math.min(220, Math.ceil(audio.length / 16000 * 11))),
+      no_repeat_ngram_size: 5,
+      do_sample: false,
       return_timestamps: false,
     });
-    post({ type: 'result', requestId: event.data.requestId, text: String(result?.text || '').trim() });
+    post({ type: 'result', requestId: event.data.requestId, text: reliableSpeechText(String(result?.text || ''), audio.length / 16000) });
   } catch (error) {
     post({
       type: 'error',

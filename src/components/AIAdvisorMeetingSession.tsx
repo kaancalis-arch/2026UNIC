@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLongMeetingTranscription } from '../hooks/useLongMeetingTranscription';
 import { formatExtractedNotes, MAX_INFORMATION_NOTE, MAX_TRANSCRIPT_CHARS, meetingTime } from '../lib/meetingSession';
 import { appendMeetingNote } from '../lib/aiAdvisorMeetingNotes';
+import { transcriptCanBeReviewed } from '../lib/speechQuality';
 import { aiAdvisorService, type AIAdvisorUsage } from '../services/aiAdvisorService';
 import { studentProfileNoteService } from '../services/studentProfileNoteService';
 import type { StudentProfileNote } from '../types';
@@ -21,6 +22,7 @@ export default function AIAdvisorMeetingSession({studentId,currentNotes,disabled
 }){
   const voice=useLongMeetingTranscription();
   const [consent,setConsent]=useState(false);
+  const [model,setModel]=useState<'base'|'small'>('small');
   const [transcript,setTranscript]=useState('');
   const [reviewed,setReviewed]=useState(false);
   const [notes,setNotes]=useState('');
@@ -45,7 +47,7 @@ export default function AIAdvisorMeetingSession({studentId,currentNotes,disabled
     voice.reset();setTranscript('');setNotes('');setReviewed(false);setApplied(false);setNotice('');setUsage(undefined);sessionRef.current=crypto.randomUUID();
   };
   const extract=async()=>{
-    if(saving.current||disabled||busyNow||!reviewed||!transcript.trim()||transcript.length>MAX_TRANSCRIPT_CHARS||applied)return;
+    if(saving.current||disabled||busyNow||!reviewed||!transcriptCanBeReviewed(transcript)||transcript.length>MAX_TRANSCRIPT_CHARS||applied)return;
     if(!window.confirm('Gözden geçirdiğiniz metin OpenAI API hizmetine gönderilecek. Bu işlem bir ücretli metin isteği kullanır. Onaylıyor musunuz?'))return;
     saving.current=true;setBusy(true);setNotice('');
     try{
@@ -78,7 +80,7 @@ export default function AIAdvisorMeetingSession({studentId,currentNotes,disabled
     }catch(error){if(active.current)setNotice(error instanceof Error?error.message:'Not kaydedilemedi.');}
     finally{saving.current=false;if(active.current)setBusy(false);}
   };
-  const canExtract=!disabled&&!busyNow&&!applied&&!!transcript.trim()&&transcript.length<=MAX_TRANSCRIPT_CHARS&&reviewed&&(voice.status==='done'||voice.status==='idle'||voice.status==='ready');
+  const canExtract=!disabled&&!busyNow&&!applied&&transcriptCanBeReviewed(transcript)&&transcript.length<=MAX_TRANSCRIPT_CHARS&&reviewed&&(voice.status==='done'||voice.status==='idle'||voice.status==='ready');
   const download=()=>{
     const url=URL.createObjectURL(new Blob([transcript],{type:'text/plain;charset=utf-8'}));
     const a=document.createElement('a');a.href=url;a.download='UNIC-gorusme-metni.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -87,8 +89,19 @@ export default function AIAdvisorMeetingSession({studentId,currentNotes,disabled
     <h4 className="font-black">1. Tam görüşme kaydı ve Türkçe deşifre</h4>
     <p>Bir kez başlatıp görüşmenin tamamını (en fazla 60 dakika) kaydedin. Bitirince ses cihazınızda sırayla metne çevrilir; ham ses sunucuya yüklenmez. Sayfayı açık tutun; oturum kapanırsa kaydedilmemiş ses ve metin kaybolur.</p>
     <label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={disabled||busyNow} onChange={e=>setConsent(e.target.checked)}/> Katılımcıları bilgilendirdim ve ses kaydı için onay aldım.</label>
+    {voice.status==='idle'&&<label className="block font-bold">Yerel Türkçe ses modeli
+      <select value={model} disabled={disabled||busyNow} onChange={e=>setModel(e.target.value as 'base'|'small')} className="mt-1 w-full rounded-lg border border-teal-200 bg-white p-2">
+        <option value="small">Daha yüksek doğruluk (Whisper Small, yaklaşık 250 MB)</option>
+        <option value="base">Daha hafif (Whisper Base, yaklaşık 80 MB)</option>
+      </select><span className="font-normal"> Model ilk kullanımda indirilir; deşifre için ücret yoktur.</span>
+    </label>}
+    {voice.status==='recording'&&<div className="rounded-lg bg-white p-2">
+      <label className="block font-bold">Mikrofon ses seviyesi <meter min={0} max={0.12} value={Math.min(voice.level,.12)} className="ml-2 w-24" /></label>
+      <p>{voice.level<.002?'Konuşurken seviye yükselmiyorsa mikrofonu kontrol edin.':'Ses algılanıyor.'}</p>
+    </div>}
+    {voice.sampleUrl&&voice.status!=='recording'&&voice.status!=='stopping'&&<div className="rounded-lg bg-white p-2"><p className="font-bold">İlk 10 saniyeyi dinleyip mikrofonu kontrol edin (yalnız cihazda)</p><audio controls src={voice.sampleUrl} className="mt-1 w-full"/></div>}
     <div className="flex flex-wrap gap-2">
-      {voice.status==='idle'&&<button type="button" disabled={disabled||!consent||!!transcript||busyNow} onClick={voice.prepare} className="rounded-lg border border-teal-300 bg-white px-3 py-2 font-bold disabled:opacity-50">Ses modelini hazırla</button>}
+      {voice.status==='idle'&&<button type="button" disabled={disabled||!consent||!!transcript||busyNow} onClick={()=>voice.prepare(model)} className="rounded-lg border border-teal-300 bg-white px-3 py-2 font-bold disabled:opacity-50">Ses modelini hazırla</button>}
       {voice.status==='loading'&&<p>Yerel ses modeli hazırlanıyor: %{Math.round(voice.progress)}</p>}
       {voice.status==='ready'&&<button type="button" disabled={disabled||!consent||!!transcript||busyNow} onClick={()=>void voice.start()} className="rounded-lg bg-teal-700 px-3 py-2 font-bold text-white disabled:opacity-50">Görüşmeyi kaydet</button>}
       {voice.status==='requesting'&&<p>Mikrofon izni bekleniyor…</p>}
@@ -105,9 +118,10 @@ export default function AIAdvisorMeetingSession({studentId,currentNotes,disabled
       <textarea value={transcript} rows={8} disabled={disabled||busyNow||applied} onChange={e=>{setTranscript(e.target.value);setReviewed(false);setNotes('');setUsage(undefined);}} className="mt-2 w-full rounded-lg border border-teal-200 bg-white p-2 text-sm font-normal" placeholder="Görüşmenin tamamı burada görünecek."/>
     </label>
     <p>{transcript.length.toLocaleString('tr-TR')} / {MAX_TRANSCRIPT_CHARS.toLocaleString('tr-TR')} karakter. {transcript.length>MAX_TRANSCRIPT_CHARS?'AI için metni kısaltın; mevcut metin otomatik kesilmez.':''}</p>
+    {!!transcript.trim()&&!transcriptCanBeReviewed(transcript)&&<p role="alert" className="rounded-lg bg-amber-100 p-2 font-bold">Güvenilir konuşma metni bulunamadı veya tekrar hatası var. Metni sesle karşılaştırıp düzeltin ya da yeni kayıt alın. Hatalı metin AI'ya gönderilemez.</p>}
     <h4 className="border-t border-teal-200 pt-3 font-black">2. Düzenli görüşme notları</h4>
     <p>İsim, iletişim, kimlik, özel bilgi ve hatalı deşifreleri temizleyin. AI yalnızca gözden geçirilmiş metni alır; metin otomatik kaydedilmez. Not çıkarma ve son rapor ayrı OpenAI API istekleridir.</p>
-    <label className="flex items-start gap-2"><input type="checkbox" checked={reviewed} disabled={disabled||busyNow||!transcript.trim()||applied} onChange={e=>setReviewed(e.target.checked)}/> Metni kontrol ettim, özel bilgileri kaldırdım ve OpenAI'ye gönderilmesini onaylıyorum.</label>
+    <label className="flex items-start gap-2"><input type="checkbox" checked={reviewed} disabled={disabled||busyNow||!transcriptCanBeReviewed(transcript)||applied} onChange={e=>setReviewed(e.target.checked)}/> Metni kontrol ettim, özel bilgileri kaldırdım ve OpenAI'ye gönderilmesini onaylıyorum.</label>
     <button type="button" disabled={!canExtract} onClick={()=>void extract()} className="rounded-lg bg-teal-700 px-3 py-2 font-bold text-white disabled:opacity-50">AI ile görüşme notlarını çıkar (1 API isteği)</button>
     {usage&&<p className="rounded-lg bg-white p-2">{usageLabel(usage)}</p>}
     <label className="block font-bold">Danışmanın düzenleyeceği görüşme notu

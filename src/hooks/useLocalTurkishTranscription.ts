@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SUSPECT_SPEECH } from '../lib/speechQuality';
 
 type ModelStatus = 'idle' | 'loading' | 'ready' | 'requesting' | 'recording' | 'transcribing' | 'error';
 
@@ -73,6 +74,7 @@ export const useLocalTurkishTranscription = (onText: (target: string, text: stri
       } else if (message.type === 'result' && message.requestId === requestRef.current) {
         busyRef.current = false;
         setStatus('ready');
+        if (message.text === SUSPECT_SPEECH) { setError('Güvenilir deşifre alınamadı. Daha net sesle tekrar deneyin.'); return; }
         onTextRef.current(targetRef.current, message.text || '');
       } else if (message.type === 'error') {
         busyRef.current = false;
